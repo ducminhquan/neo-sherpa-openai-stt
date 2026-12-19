@@ -108,6 +108,22 @@ the first 200 utterances of
 | 10-minute file, one request | 11.4 s |
 | Peak resident memory over all tests | 0.78 GB |
 
+### Comparing the Vietnamese presets
+
+Same machine and test set, one model loaded per run, default settings (greedy search unless
+noted). "1 client" is requests sent one at a time (WAV); "16 clients" is 16 at a time (MP3, as
+Neo Attendee sends). Peak memory covers all three runs including a 5-minute file.
+
+| Model | WER tech / pubadmin, WAV | WER tech / pubadmin, MP3 | Speed, 1 client | Speed, 16 clients | 5-min file | Idle / peak memory |
+|---|---|---|---|---|---|---|
+| `gipformer-1.5` | **28.8% / 16.1%** | **30.0% / 17.2%** | 22× | 92× | 6.0 s | 0.27 / 0.56 GB |
+| `vietasr-68m` | 37.6% / 19.5% | 38.1% / 21.2% | 21× | 91× | 5.4 s | 0.28 / 0.56 GB |
+| `zipformer-vi-30m` | 30.3% / 17.9% | 34.7% / 22.7% | 27× | 103× | 5.7 s | 0.17 / 0.48 GB |
+| `zipformer-vi-30m`, `modified_beam_search` | 29.6% / 17.9% | 34.4% / 21.6% | 24× | 102× | 5.0 s | 0.17 / 0.48 GB |
+
+The 30M model is close to Gipformer on clean WAV but loses 4 to 5 points on MP3 (Gipformer
+loses about 1), so send it WAV or FLAC. Despite its size it is only 10 to 20% faster here.
+
 Batching several segments into one decode call was slower and used more memory on CPU
 (a batch is padded to its longest segment), so `batch_size = 1` is the default.
 
@@ -135,6 +151,7 @@ licenses**, which you must check for your use:
 |---|---|---|
 | `gipformer-1.5` (default) | [g-group-ai-lab/gipformer1.5-68M-rnnt](https://huggingface.co/g-group-ai-lab/gipformer1.5-68M-rnnt) | **CC BY-NC 4.0, non-commercial** |
 | `vietasr-68m` | [zzasdf/viet_iter3_pseudo_label](https://huggingface.co/zzasdf/viet_iter3_pseudo_label) | Apache-2.0 |
+| `zipformer-vi-30m` | [hynt/Zipformer-30M-RNNT-6000h](https://huggingface.co/hynt/Zipformer-30M-RNNT-6000h) | **CC BY-NC-ND 4.0, non-commercial, no derivatives** |
 | Silero VAD | [sherpa-onnx release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) | MIT |
 
 For commercial use, either obtain a license from the model's authors or switch the default to an

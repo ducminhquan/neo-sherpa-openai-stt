@@ -51,6 +51,17 @@ lowercase = true     # the vocabulary is upper-case
 source = "https://huggingface.co/zzasdf/viet_iter3_pseudo_label/resolve/main"
 files = { encoder = "exp/encoder-epoch-12-avg-8.int8.onnx", decoder = "exp/decoder-epoch-12-avg-8.onnx", joiner = "exp/joiner-epoch-12-avg-8.int8.onnx", tokens = "data/Vietnam_bpe_2000_new/tokens.txt" }
 
+# Vietnamese, small and fast (30M parameters, int8 encoder ~28 MB), VLSP 2025 winner.
+# Weights: CC BY-NC-ND 4.0 (non-commercial, no derivatives). Its tokens file is named config.json.
+[[models]]
+id = "zipformer-vi-30m"
+type = "transducer"
+language = "vi"
+license = "CC-BY-NC-ND-4.0"
+lowercase = true     # the vocabulary is upper-case
+source = "https://huggingface.co/hynt/Zipformer-30M-RNNT-6000h/resolve/main"
+files = { encoder = "encoder-epoch-20-avg-10.int8.onnx", decoder = "decoder-epoch-20-avg-10.onnx", joiner = "joiner-epoch-20-avg-10.int8.onnx", tokens = "config.json" }
+
 # Other sherpa-onnx families work the same way, for example:
 #
 # [[models]]
