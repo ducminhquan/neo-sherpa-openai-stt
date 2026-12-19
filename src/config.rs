@@ -252,7 +252,7 @@ impl ModelConfig {
         if self.decoder_threads > 0 {
             self.decoder_threads
         } else {
-            std::thread::available_parallelism().map_or(1, |n| n.get())
+            std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
         }
     }
 

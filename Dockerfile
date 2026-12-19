@@ -9,7 +9,7 @@ RUN cargo build --release --locked
 
 FROM debian:bookworm-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg ca-certificates libstdc++6 \
+ && apt-get install -y --no-install-recommends ca-certificates ffmpeg libstdc++6 \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 --home /app stt \
  && mkdir -p /app/models && chown stt /app/models
