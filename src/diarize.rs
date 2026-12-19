@@ -4,8 +4,6 @@
 //! cover every sample exactly once, so the recognizer never loses audio the speaker models
 //! missed.
 
-use std::sync::Arc;
-
 use anyhow::{Result, anyhow};
 use crossbeam_channel::{Receiver, Sender};
 use tokio::sync::oneshot;
@@ -13,16 +11,8 @@ use tokio::sync::oneshot;
 use crate::config::DiarizationConfig;
 use crate::engine::SAMPLE_RATE;
 
-/// A speaker's speech found by a [`Diarizer`], in samples. Speakers are numbered by the
-/// diarizer in any order; ranges may overlap and leave gaps.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RawTurn {
-    pub start: usize,
-    pub end: usize,
-    pub speaker: usize,
-}
-
-/// A speaker turn in samples, `speaker` numbered from 0 in order of first appearance.
+/// A time range of one speaker, in samples. A [`Diarizer`] numbers speakers in any order
+/// and its turns may overlap and leave gaps; [`turns`] fixes both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Turn {
     pub start: usize,
@@ -33,7 +23,7 @@ pub struct Turn {
 /// Something that finds speaker turns in 16 kHz mono audio.
 pub trait Diarizer: Send + 'static {
     /// `num_speakers`: the known speaker count, or `None` to let clustering decide.
-    fn diarize(&self, samples: &[f32], num_speakers: Option<u32>) -> Result<Vec<RawTurn>>;
+    fn diarize(&self, samples: &[f32], num_speakers: Option<u32>) -> Result<Vec<Turn>>;
 }
 
 /// sherpa-onnx offline diarization (pyannote segmentation + speaker embeddings).
@@ -68,7 +58,7 @@ impl SherpaDiarizer {
 }
 
 impl Diarizer for SherpaDiarizer {
-    fn diarize(&self, samples: &[f32], num_speakers: Option<u32>) -> Result<Vec<RawTurn>> {
+    fn diarize(&self, samples: &[f32], num_speakers: Option<u32>) -> Result<Vec<Turn>> {
         // Each worker owns its diarizer, so changing the clustering per request is safe.
         let mut config = self.config.clone();
         config.clustering.num_clusters = num_speakers.map_or(-1, |n| n as i32);
@@ -81,7 +71,7 @@ impl Diarizer for SherpaDiarizer {
         Ok(result
             .sort_by_start_time()
             .into_iter()
-            .map(|s| RawTurn {
+            .map(|s| Turn {
                 start: to_sample(s.start),
                 end: to_sample(s.end),
                 speaker: s.speaker.max(0) as usize,
@@ -103,21 +93,12 @@ pub struct DiarizerPool {
 }
 
 impl DiarizerPool {
-    /// `make` builds one diarizer per thread; it is called once up front so a model that
-    /// cannot load fails start-up.
-    pub fn new<D: Diarizer>(
-        threads: usize,
-        make: impl Fn() -> Result<D> + Send + Sync + 'static,
-    ) -> Result<Self> {
+    /// `make` builds one diarizer per thread; a model that cannot load fails start-up.
+    pub fn new<D: Diarizer>(threads: usize, make: impl Fn() -> Result<D>) -> Result<Self> {
         let (tx, rx) = crossbeam_channel::unbounded::<Job>();
-        let make = Arc::new(make);
-        let mut first = Some(make()?);
         for i in 0..threads.max(1) {
             let rx = rx.clone();
-            let diarizer = match first.take() {
-                Some(d) => d,
-                None => make()?,
-            };
+            let diarizer = make()?;
             std::thread::Builder::new()
                 .name(format!("diarize-{i}"))
                 .spawn(move || worker(rx, diarizer))?;
@@ -168,12 +149,12 @@ fn worker<D: Diarizer>(rx: Receiver<Job>, diarizer: D) {
 /// - speakers are renumbered in order of first appearance.
 ///
 /// With no speech found, the whole audio is one turn of speaker 0.
-pub fn turns(mut raw: Vec<RawTurn>, len: usize) -> Vec<Turn> {
+pub fn turns(mut raw: Vec<Turn>, len: usize) -> Vec<Turn> {
     raw.retain(|t| t.start < t.end && t.start < len);
     raw.sort_by_key(|t| (t.start, t.end));
 
     // Remove overlaps: each turn starts where the previous one ends.
-    let mut clean: Vec<RawTurn> = Vec::with_capacity(raw.len());
+    let mut clean: Vec<Turn> = Vec::with_capacity(raw.len());
     for mut t in raw {
         t.end = t.end.min(len);
         if let Some(prev) = clean.last() {
@@ -252,13 +233,6 @@ pub fn label(mut i: usize) -> String {
 pub mod tests {
     use super::*;
 
-    fn raw(start: usize, end: usize, speaker: usize) -> RawTurn {
-        RawTurn {
-            start,
-            end,
-            speaker,
-        }
-    }
     fn turn(start: usize, end: usize, speaker: usize) -> Turn {
         Turn {
             start,
@@ -278,16 +252,16 @@ pub mod tests {
 
     #[test]
     fn gaps_are_split_and_ends_stretched() {
-        let t = turns(vec![raw(10, 20, 1), raw(30, 40, 0)], 50);
+        let t = turns(vec![turn(10, 20, 1), turn(30, 40, 0)], 50);
         assert_eq!(t, vec![turn(0, 25, 0), turn(25, 50, 1)]);
     }
 
     #[test]
     fn overlaps_go_to_the_earlier_speaker() {
-        let t = turns(vec![raw(0, 30, 0), raw(20, 50, 1)], 50);
+        let t = turns(vec![turn(0, 30, 0), turn(20, 50, 1)], 50);
         assert_eq!(t, vec![turn(0, 30, 0), turn(30, 50, 1)]);
         // A short interjection inside someone else's turn is not transcribed twice.
-        let t = turns(vec![raw(0, 40, 0), raw(10, 20, 1), raw(40, 50, 2)], 50);
+        let t = turns(vec![turn(0, 40, 0), turn(10, 20, 1), turn(40, 50, 2)], 50);
         assert_eq!(t, vec![turn(0, 40, 0), turn(40, 50, 1)]);
         assert_covers(&t, 50);
     }
@@ -296,10 +270,10 @@ pub mod tests {
     fn same_speaker_neighbours_merge_and_labels_follow_first_appearance() {
         let t = turns(
             vec![
-                raw(0, 10, 7),
-                raw(12, 20, 7),
-                raw(20, 30, 3),
-                raw(30, 40, 7),
+                turn(0, 10, 7),
+                turn(12, 20, 7),
+                turn(20, 30, 3),
+                turn(30, 40, 7),
             ],
             40,
         );
@@ -310,10 +284,10 @@ pub mod tests {
     fn unsorted_and_out_of_range_input() {
         let t = turns(
             vec![
-                raw(30, 90, 1),
-                raw(5, 10, 0),
-                raw(80, 80, 2),
-                raw(200, 300, 3),
+                turn(30, 90, 1),
+                turn(5, 10, 0),
+                turn(80, 80, 2),
+                turn(200, 300, 3),
             ],
             60,
         );
@@ -342,7 +316,7 @@ pub mod tests {
             let input: Vec<_> = (0..n)
                 .map(|_| {
                     let s = next(len + 50);
-                    raw(s, s + next(300), next(4))
+                    turn(s, s + next(300), next(4))
                 })
                 .collect();
             let t = turns(input, len);
@@ -373,11 +347,11 @@ pub mod tests {
     pub struct FakeDiarizer;
 
     impl Diarizer for FakeDiarizer {
-        fn diarize(&self, samples: &[f32], num_speakers: Option<u32>) -> Result<Vec<RawTurn>> {
+        fn diarize(&self, samples: &[f32], num_speakers: Option<u32>) -> Result<Vec<Turn>> {
             let n = num_speakers.unwrap_or(2) as usize;
             let step = samples.len() / n;
             Ok((0..n)
-                .map(|i| raw(i * step, (i + 1) * step, n - 1 - i))
+                .map(|i| turn(i * step, (i + 1) * step, n - 1 - i))
                 .collect())
         }
     }

@@ -75,7 +75,7 @@ impl Backend for Pipeline {
 
             // Speaker turns covering the whole audio; one unlabelled turn without diarization.
             let (samples, turns) = match (&self.diarizer, options.diarize) {
-                (Some(pool), true) => {
+                (Some(pool), true) if !samples.is_empty() => {
                     let (samples, turns) = pool
                         .diarize(samples, options.num_speakers)
                         .await
@@ -87,7 +87,7 @@ impl Backend for Pipeline {
                     (samples, turns)
                 }
                 (None, true) => return Err(internal(&"diarization is disabled")),
-                (_, false) => {
+                _ => {
                     let len = samples.len();
                     (samples, vec![(0, len, None)])
                 }

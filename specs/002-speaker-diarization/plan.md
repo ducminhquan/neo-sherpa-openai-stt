@@ -43,7 +43,7 @@ No violations.
   embedding_url, threshold, min_duration_on, min_duration_off, threads, num_threads }`,
   default enabled; `[diarization]` in `config/default.toml`.
 - `diarize.rs`:
-  - `trait Diarizer { fn diarize(&self, samples, num_speakers) -> Result<Vec<RawTurn>> }`,
+  - `trait Diarizer { fn diarize(&self, samples, num_speakers) -> Result<Vec<Turn>> }`,
     `SherpaDiarizer` wraps `OfflineSpeakerDiarization`; `set_config` per call is safe because
     each worker owns its instance.
   - `DiarizerPool`: N threads, job = (samples, num_speakers, oneshot reply returning the samples
