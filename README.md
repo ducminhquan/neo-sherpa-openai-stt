@@ -122,8 +122,7 @@ Batching several segments into one decode call was slower and used more memory o
 - The model itself can skip a short, unclear sentence when other speech follows it closely.
   Seen with Gipformer 1.5 on test clips spliced back to back: the same sentence alone is
   recognised, followed by another clip it is dropped, with greedy and beam search, in the
-  server and in sherpa-onnx's Python API alike. Splitting audio more finely did not help,
-  because whole-segment decoding gives the best overall WER.
+  server and in sherpa-onnx's Python API alike.
 - Streaming (WebSocket) recognition is not provided; use sherpa-onnx's own
   `sherpa-onnx-online-websocket-server` for live captions.
 
