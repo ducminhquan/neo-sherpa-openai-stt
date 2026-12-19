@@ -26,6 +26,20 @@ min_silence_duration = 0.5   # pauses shorter than this are not cut points
 min_speech_duration = 0.1
 max_segment_seconds = 20.0
 
+[diarization]
+# Speaker labels for response_format=diarized_json. Only those requests run it.
+enabled = true
+# pyannote segmentation 3.0 (MIT) and 3D-Speaker CAM++ zh_en advanced (Apache-2.0).
+segmentation = "diarization/pyannote-segmentation-3.0.int8.onnx"
+segmentation_url = "https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.int8.onnx"
+embedding = "diarization/3dspeaker-campplus-zh-en-advanced.onnx"
+embedding_url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
+threshold = 0.6          # used when the request gives no num_speakers; higher = fewer speakers
+min_duration_on = 0.3    # seconds
+min_duration_off = 0.5   # seconds
+threads = 0              # diarizations at once; 0 = one per CPU core
+num_threads = 1          # threads inside one diarization (more barely helps)
+
 # Vietnamese, best accuracy. Weights: CC BY-NC 4.0 (non-commercial).
 [[models]]
 id = "gipformer-1.5"

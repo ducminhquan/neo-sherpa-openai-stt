@@ -15,7 +15,7 @@ use tokio::sync::Semaphore;
 
 use crate::audio::AudioError;
 use crate::format::{ResponseFormat, render};
-use crate::pipeline::{Backend, TranscribeError};
+use crate::pipeline::{Backend, Options, TranscribeError};
 
 #[derive(Debug, Clone)]
 pub struct ModelInfo {
@@ -198,11 +198,38 @@ async fn transcribe(
             ApiError::new(
                 StatusCode::BAD_REQUEST,
                 format!(
-                    "Unsupported response_format {f:?}: use json, text, verbose_json, srt or vtt."
+                    "Unsupported response_format {f:?}: use json, text, verbose_json, srt, vtt or diarized_json."
                 ),
             )
             .param("response_format")
         })?,
+    };
+    let diarize = format == ResponseFormat::DiarizedJson;
+    if diarize && !state.backend.can_diarize() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Speaker diarization is disabled on this server: use another response_format.",
+        )
+        .param("response_format"));
+    }
+    let num_speakers = match form.num_speakers.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(n) => Some(
+            n.parse::<u32>()
+                .ok()
+                .filter(|n| (1..=MAX_SPEAKERS).contains(n))
+                .ok_or_else(|| {
+                    ApiError::new(
+                        StatusCode::BAD_REQUEST,
+                        format!("num_speakers must be a whole number from 1 to {MAX_SPEAKERS}."),
+                    )
+                    .param("num_speakers")
+                })?,
+        ),
+    };
+    let options = Options {
+        diarize,
+        num_speakers,
     };
     let model = state.resolve_model(form.model.as_deref()).to_string();
     let _slot =
@@ -213,7 +240,7 @@ async fn transcribe(
     let started = std::time::Instant::now();
     let transcript = state
         .backend
-        .transcribe(&model, form.file)
+        .transcribe(&model, form.file, options)
         .await
         .map_err(|e| match e {
             TranscribeError::Audio(AudioError::Undecodable(m)) => ApiError::new(
@@ -228,6 +255,7 @@ async fn transcribe(
         })?;
     tracing::info!(
         model,
+        diarize,
         audio_s = transcript.duration,
         segments = transcript.segments.len(),
         elapsed_ms = started.elapsed().as_millis() as u64,
@@ -237,10 +265,14 @@ async fn transcribe(
     Ok(([(header::CONTENT_TYPE, content_type)], body).into_response())
 }
 
+/// Largest `num_speakers` accepted.
+const MAX_SPEAKERS: u32 = 32;
+
 struct Form {
     file: Vec<u8>,
     model: Option<String>,
     response_format: Option<String>,
+    num_speakers: Option<String>,
 }
 
 async fn read_form(mut multipart: Multipart, max_bytes: usize) -> Result<Form, ApiError> {
@@ -264,6 +296,7 @@ async fn read_form(mut multipart: Multipart, max_bytes: usize) -> Result<Form, A
     let mut file = None;
     let mut model = None;
     let mut response_format = None;
+    let mut num_speakers = None;
     while let Some(mut field) = multipart.next_field().await.map_err(bad)? {
         match field.name().unwrap_or("") {
             "file" => {
@@ -278,7 +311,10 @@ async fn read_form(mut multipart: Multipart, max_bytes: usize) -> Result<Form, A
             }
             "model" => model = Some(field.text().await.map_err(bad)?),
             "response_format" => response_format = Some(field.text().await.map_err(bad)?),
-            // language, prompt, temperature, timestamp_granularities[], ...: accepted, unused.
+            // Extension: the known number of speakers for diarized_json.
+            "num_speakers" => num_speakers = Some(field.text().await.map_err(bad)?),
+            // language, prompt, temperature, timestamp_granularities[], chunking_strategy,
+            // known_speaker_names[], known_speaker_references[], ...: accepted, unused.
             _ => while field.chunk().await.map_err(bad)?.is_some() {},
         }
     }
@@ -293,6 +329,7 @@ async fn read_form(mut multipart: Multipart, max_bytes: usize) -> Result<Form, A
         file,
         model,
         response_format: response_format.filter(|f| !f.trim().is_empty()),
+        num_speakers,
     })
 }
 
@@ -334,6 +371,7 @@ mod tests {
     use super::*;
     use crate::format::{SegmentText, Transcript};
     use crate::pipeline::BoxFuture;
+    use crate::pipeline::Options;
     use axum::body::Body;
     use http_body_util::BodyExt;
     use std::sync::Mutex;
@@ -345,6 +383,8 @@ mod tests {
     struct FakeBackend {
         delay: Duration,
         calls: Mutex<Vec<String>>,
+        options: Mutex<Vec<Options>>,
+        no_diarization: bool,
     }
 
     impl Backend for FakeBackend {
@@ -352,10 +392,12 @@ mod tests {
             &'a self,
             model: &'a str,
             audio: Vec<u8>,
+            options: Options,
         ) -> BoxFuture<'a, Result<Transcript, TranscribeError>> {
             Box::pin(async move {
                 tokio::time::sleep(self.delay).await;
                 self.calls.lock().unwrap().push(model.to_string());
+                self.options.lock().unwrap().push(options);
                 if audio == b"BAD" {
                     return Err(AudioError::Undecodable("Invalid data".into()).into());
                 }
@@ -366,9 +408,14 @@ mod tests {
                         start: 0.0,
                         end: 2.0,
                         text: format!("{model} {}", audio.len()),
+                        speaker: options.diarize.then(|| "A".to_string()),
                     }],
                 })
             })
+        }
+
+        fn can_diarize(&self) -> bool {
+            !self.no_diarization
         }
     }
 
@@ -483,6 +530,75 @@ mod tests {
         )
         .await;
         assert!(body.starts_with("1\n00:00:00,000 --> 00:00:02,000\na 1"));
+    }
+
+    #[tokio::test]
+    async fn diarized_json_passes_options_and_ignores_openai_only_fields() {
+        let backend = Arc::new(FakeBackend::default());
+        let app = app_with(backend.clone(), limits());
+        let (status, _, body) = send(
+            app.clone(),
+            multipart(&[
+                ("file", b"xy"),
+                ("model", b"gpt-4o-transcribe-diarize"),
+                ("response_format", b"diarized_json"),
+                ("chunking_strategy", b"auto"),
+                ("known_speaker_names[]", b"agent"),
+                ("num_speakers", b" 3 "),
+            ]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["segments"][0]["speaker"], "A");
+        assert_eq!(v["segments"][0]["type"], "transcript.text.segment");
+        // Plain json neither diarizes nor needs a speaker count.
+        send(app, multipart(&[("file", b"x")])).await;
+        assert_eq!(
+            *backend.options.lock().unwrap(),
+            vec![
+                Options {
+                    diarize: true,
+                    num_speakers: Some(3)
+                },
+                Options::default()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn bad_num_speakers_and_disabled_diarization_are_400() {
+        let app = app_with(Arc::default(), limits());
+        for n in [&b"0"[..], b"33", b"two", b"-1", b"2.5"] {
+            let (status, _, body) = send(
+                app.clone(),
+                multipart(&[
+                    ("file", b"x"),
+                    ("response_format", b"diarized_json"),
+                    ("num_speakers", n),
+                ]),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(v["error"]["param"], "num_speakers");
+        }
+        let off = Arc::new(FakeBackend {
+            no_diarization: true,
+            ..Default::default()
+        });
+        let app = app_with(off.clone(), limits());
+        let (status, _, body) = send(
+            app.clone(),
+            multipart(&[("file", b"x"), ("response_format", b"diarized_json")]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["error"]["param"], "response_format");
+        let (status, _, _) = send(app, multipart(&[("file", b"x")])).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(off.calls.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

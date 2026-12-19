@@ -3,6 +3,7 @@
 mod api;
 mod audio;
 mod config;
+mod diarize;
 mod download;
 mod engine;
 mod format;
@@ -109,6 +110,9 @@ fn load_config(cli: &Cli) -> Result<Config> {
 async fn fetch_files(c: &Config) -> Result<()> {
     let dl = c.server.download;
     download::ensure_file(&c.vad_path(), c.vad.url.as_deref(), dl).await?;
+    for (path, url) in c.diarization_files() {
+        download::ensure_file(&path, url.as_deref(), dl).await?;
+    }
     for m in &c.models {
         for (path, url) in m.file_list(&c.server.models_dir) {
             download::ensure_file(&path, url.as_deref(), dl).await?;
@@ -150,10 +154,32 @@ fn build_state(c: Config) -> Result<(String, api::AppState)> {
             license: m.license.clone(),
         });
     }
+    let diarizer = match c.diarization_files().as_slice() {
+        [(segmentation, _), (embedding, _)] => {
+            let d = c.diarization.clone();
+            let threads = d.thread_count();
+            let (segmentation, embedding) = (
+                segmentation.to_string_lossy().into_owned(),
+                embedding.to_string_lossy().into_owned(),
+            );
+            tracing::info!(
+                threads,
+                "loading speaker diarization (MIT + Apache-2.0 models)"
+            );
+            Some(
+                diarize::DiarizerPool::new(threads, move || {
+                    diarize::SherpaDiarizer::new(&d, &segmentation, &embedding)
+                })
+                .context("speaker diarization")?,
+            )
+        }
+        _ => None,
+    };
     let backend = pipeline::Pipeline {
         ffmpeg: c.server.ffmpeg.clone(),
         max_audio_seconds: c.server.max_audio_seconds,
         segmenter: Arc::new(segmenter),
+        diarizer,
         models: loaded,
     };
     let state = api::AppState::new(

@@ -6,6 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::audio::{self, AudioError, Segmenter};
+use crate::diarize::{self, DiarizerPool};
 use crate::engine::{Batcher, SAMPLE_RATE};
 use crate::format::{SegmentText, Transcript};
 
@@ -19,6 +20,15 @@ pub enum TranscribeError {
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// Per-request options beyond the model.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Label each segment with its speaker.
+    pub diarize: bool,
+    /// Known number of speakers, when `diarize` is set.
+    pub num_speakers: Option<u32>,
+}
+
 /// What the HTTP layer needs; tests substitute a fake.
 pub trait Backend: Send + Sync + 'static {
     /// `model` is an id the HTTP layer has already resolved.
@@ -26,7 +36,11 @@ pub trait Backend: Send + Sync + 'static {
         &'a self,
         model: &'a str,
         audio: Vec<u8>,
+        options: Options,
     ) -> BoxFuture<'a, Result<Transcript, TranscribeError>>;
+
+    /// Whether `Options::diarize` can be honoured.
+    fn can_diarize(&self) -> bool;
 }
 
 pub struct LoadedModel {
@@ -39,6 +53,7 @@ pub struct Pipeline {
     pub ffmpeg: String,
     pub max_audio_seconds: u64,
     pub segmenter: Arc<Segmenter>,
+    pub diarizer: Option<DiarizerPool>,
     pub models: HashMap<String, LoadedModel>,
 }
 
@@ -47,6 +62,7 @@ impl Backend for Pipeline {
         &'a self,
         model: &'a str,
         audio: Vec<u8>,
+        options: Options,
     ) -> BoxFuture<'a, Result<Transcript, TranscribeError>> {
         Box::pin(async move {
             let internal = |e: &dyn std::fmt::Display| TranscribeError::Internal(e.to_string());
@@ -56,28 +72,63 @@ impl Backend for Pipeline {
                 .ok_or_else(|| internal(&format!("model {model} not loaded")))?;
             let samples = audio::decode(&self.ffmpeg, audio, self.max_audio_seconds).await?;
             let duration = samples.len() as f64 / SAMPLE_RATE as f64;
-            let segmenter = self.segmenter.clone();
-            let segments = tokio::task::spawn_blocking(move || segmenter.segments(&samples))
-                .await
-                .map_err(|e| internal(&e))?
-                .map_err(|e| internal(&e))?;
 
-            // Queue every segment first so they can share batches, then collect in order.
-            let mut pending = Vec::with_capacity(segments.len());
-            for seg in segments {
+            // Speaker turns covering the whole audio; one unlabelled turn without diarization.
+            let (samples, turns) = match (&self.diarizer, options.diarize) {
+                (Some(pool), true) => {
+                    let (samples, turns) = pool
+                        .diarize(samples, options.num_speakers)
+                        .await
+                        .map_err(|e| internal(&e))?;
+                    let turns: Vec<_> = turns
+                        .into_iter()
+                        .map(|t| (t.start, t.end, Some(t.speaker)))
+                        .collect();
+                    (samples, turns)
+                }
+                (None, true) => return Err(internal(&"diarization is disabled")),
+                (_, false) => {
+                    let len = samples.len();
+                    (samples, vec![(0, len, None)])
+                }
+            };
+            let segmenter = self.segmenter.clone();
+            let pieces = tokio::task::spawn_blocking(move || {
+                let mut pieces = Vec::new();
+                for (start, end, speaker) in turns {
+                    for mut seg in segmenter.segments(&samples[start..end])? {
+                        seg.start += start;
+                        pieces.push((seg, speaker));
+                    }
+                }
+                anyhow::Ok(pieces)
+            })
+            .await
+            .map_err(|e| internal(&e))?
+            .map_err(|e| internal(&e))?;
+
+            // Queue every piece first so they can share batches, then collect in order.
+            let mut pending = Vec::with_capacity(pieces.len());
+            for (seg, speaker) in pieces {
                 let times = (seg.start_seconds(), seg.end_seconds());
                 pending.push((
                     times,
+                    speaker,
                     m.batcher.submit(seg.samples).map_err(|e| internal(&e))?,
                 ));
             }
             let mut out = Vec::with_capacity(pending.len());
-            for ((start, end), p) in pending {
+            for ((start, end), speaker, p) in pending {
                 let mut text = p.text().await.map_err(|e| internal(&e))?;
                 if m.lowercase {
                     text = text.to_lowercase();
                 }
-                out.push(SegmentText { start, end, text });
+                out.push(SegmentText {
+                    start,
+                    end,
+                    text,
+                    speaker: speaker.map(diarize::label),
+                });
             }
             Ok(Transcript {
                 duration,
@@ -85,5 +136,9 @@ impl Backend for Pipeline {
                 segments: out,
             })
         })
+    }
+
+    fn can_diarize(&self) -> bool {
+        self.diarizer.is_some()
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "neo-sherpa-openai-stt"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 description = "OpenAI-compatible speech-to-text server (POST /v1/audio/transcriptions) for sherpa-onnx models, with VAD segmentation and batching"
