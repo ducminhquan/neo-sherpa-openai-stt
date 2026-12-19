@@ -1,0 +1,84 @@
+//! End-to-end test against real models. Not run by default:
+//!
+//! ```sh
+//! NEO_STT_E2E_MODELS_DIR=/path/to/models cargo test --release -- --ignored
+//! ```
+//!
+//! The directory must hold (or be allowed to download) the default Gipformer 1.5 files and
+//! `silero_vad.onnx`. The test speech is the first sample of sherpa-onnx's Vietnamese test set.
+
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+const SAMPLE_URL: &str = "https://huggingface.co/csukuangfj/sherpa-onnx-zipformer-vi-2025-04-20/resolve/main/test_wavs/0.wav";
+
+struct Server(Child);
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs model files; set NEO_STT_E2E_MODELS_DIR"]
+async fn transcribes_real_speech() {
+    let models = std::env::var("NEO_STT_E2E_MODELS_DIR").unwrap_or_else(|_| "models".into());
+    let port = 18_000 + (std::process::id() % 1000) as u16;
+    let _server = Server(
+        Command::new(env!("CARGO_BIN_EXE_neo-sherpa-openai-stt"))
+            .args(["--models-dir", &models, "--port", &port.to_string()])
+            .spawn()
+            .expect("start server"),
+    );
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::Client::new();
+
+    let started = Instant::now();
+    loop {
+        if let Ok(r) = client.get(format!("{base}/health")).send().await {
+            if r.status().is_success() {
+                break;
+            }
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(300),
+            "server did not start"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+
+    let wav = client
+        .get(SAMPLE_URL)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let form = |format: &'static str| {
+        reqwest::multipart::Form::new()
+            .part(
+                "file",
+                reqwest::multipart::Part::bytes(wav.to_vec()).file_name("0.wav"),
+            )
+            .text("model", "whisper-1")
+            .text("response_format", format)
+    };
+    let resp = client
+        .post(format!("{base}/v1/audio/transcriptions"))
+        .multipart(form("verbose_json"))
+        .send()
+        .await
+        .unwrap();
+    assert!(resp.status().is_success(), "{}", resp.text().await.unwrap());
+    let v: serde_json::Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
+    let text = v["text"].as_str().unwrap();
+    assert!(
+        text.split_whitespace().count() >= 3,
+        "transcript too short: {text:?}"
+    );
+    assert_eq!(v["language"], "vi");
+    assert!(v["duration"].as_f64().unwrap() > 1.0);
+}

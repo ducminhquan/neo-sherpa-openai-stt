@@ -3,19 +3,29 @@
 Measured on a 4-vCPU Xeon 2.3 GHz cloud container with Python sherpa-onnx 2.0.4 (see the
 Neo Attendee evaluation, 2026-12-19).
 
-## Decision: segment long audio with Silero VAD, max 20 s
+## Decision: cut long audio at pauses, max 20 s, never drop audio
 - Offline Gipformer 1.5 int8, one thread: 30 s → 1.1 s / 664 MB; 60 s → 3.5 s / 1.6 GB;
   120 s → 11 s / 5.4 GB; 300 s → killed at ~14 GB. Memory and RTF grow super-linearly.
-- 20 s keeps RTF near 0.03 and peak memory per segment under ~0.6 GB.
-- Alternatives: fixed-length chunking (cuts words), asking clients to send short audio
-  (breaks OpenAI compatibility).
+- Classic VAD segmentation (keep only speech) on 400 short clips: WER 46.8% vs 29.0% whole
+  clip, even with 0.3 s padding 42.2%: Silero misses real speech in noisy, spontaneous audio.
+- Cutting at the middle of VAD pauses but keeping every sample: 30.1% / 17.0% on short clips
+  (vs 29.0% / 15.9%). Clips that fit are therefore decoded whole (no loss at all).
+- On 13 min of clips joined with 0.5 s gaps: pause cuts 20.6% (pubadmin), fixed 20 s cuts at
+  the quietest frame 24.2%, fixed 8 s 19.5%, 30 s 26.3%: this model degrades on long input,
+  so pauses are the preferred cut points and the quietest-frame split is only a fallback.
+- VAD settings for cut points: `min_silence_duration = 0.5`, `min_speech_duration = 0.1`.
 
-## Decision: batch segments across requests on a few decoder threads
-- Streaming test: one thread with batching kept up with ~32 real-time streams (load 0.77);
-  4 threads in one process were only 2× faster than 1. Several decoder threads with 1–2
-  intra-op threads each use cores better than one big pool.
-- Default: `decoder_threads = max(1, cores/2)`, `num_threads = 2`, `batch_size = 8`,
-  `batch_wait_ms = 10`.
+## Decision: decoder thread per core, no batching by default
+- HTTP test, 16 concurrent clients, 4 vCPU:
+  | batch | decoder threads | intra threads | × real time | 300 s file | peak RSS |
+  |---|---|---|---|---|---|
+  | 8 | 2 | 2 | 64× | 9.1 s | 1.82 GB |
+  | 4 | 4 | 1 | 98× | 5.9 s | 1.39 GB |
+  | 1 | 2 | 2 | 66× | 5.8 s | 0.51 GB |
+  | 1 | 4 | 1 | 103× | 4.6 s | 0.55 GB |
+- A batch is padded to its longest piece, so batching costs memory and time on CPU.
+- Default: `decoder_threads = 0` (one per core), `num_threads = 1`, `batch_size = 1`. The
+  batcher stays (bounded thread pool, optional batching for GPU providers).
 
 ## Decision: ffmpeg subprocess for decoding
 - Neo Attendee sends MP3; OpenAI accepts mp3, mp4, mpeg, mpga, m4a, wav, webm, flac, ogg.

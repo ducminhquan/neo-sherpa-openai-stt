@@ -41,8 +41,8 @@ utterances get transcribed without a third-party API.
 
 Neo Attendee sends utterances up to 300 seconds long. Offline Zipformer memory grows
 quadratically with input length (measured: 120 s needs 5.4 GB, 300 s exceeds 14 GB), so the
-server splits audio into speech segments of bounded length before decoding and joins the
-text.
+server cuts long audio into pieces of bounded length at pauses and joins the text. No audio is
+dropped: Silero VAD only chooses where to cut.
 
 **Why this priority**: Without it a single long utterance can kill the server.
 
@@ -53,9 +53,11 @@ covers the whole file.
 
 1. **Given** a 300 s file, **When** it is transcribed, **Then** no decode call sees more than
    the configured maximum segment length (default 20 s) and the response contains the text of
-   all segments in order.
-2. **Given** a file that is pure silence, **When** it is transcribed, **Then** the response is
-   `{"text": ""}` with HTTP 200.
+   all pieces in order.
+2. **Given** a file no longer than the maximum segment length, **When** it is transcribed,
+   **Then** it is decoded whole, with the same accuracy as calling sherpa-onnx directly.
+3. **Given** a file that is pure silence, **When** it is transcribed, **Then** the response is
+   HTTP 200 with no hallucinated sentences.
 
 ---
 
@@ -82,11 +84,11 @@ it and transcription uses it.
 
 ### User Story 4 - Operate safely under load (Priority: P2)
 
-Several Celery workers send requests at once. The server batches segments from concurrent
-requests into one decode call, caps concurrent requests and upload size, and can require an
-API key.
+Several Celery workers send requests at once. The server decodes pieces from concurrent
+requests on a bounded pool of decoder threads, caps concurrent requests and upload size, and
+can require an API key.
 
-**Independent Test**: Fire 50 concurrent requests; all succeed, throughput is higher than
+**Independent Test**: Fire 16 concurrent requests; all succeed, throughput is higher than
 sequential, and a request over the size limit gets 413.
 
 **Acceptance Scenarios**:
@@ -102,8 +104,8 @@ sequential, and a request over the size limit gets 413.
 
 - Empty file or a file shorter than 80 ms → 200 with empty text.
 - Multi-channel or non-16 kHz input → down-mixed and resampled by ffmpeg.
-- A single speech run longer than the maximum segment length → VAD cuts it at the maximum.
-- `GET /health` while models are loading → 503; after → 200.
+- A single speech run longer than the maximum segment length → cut at its quietest 20 ms frame.
+- `GET /health` answers only once models are loaded (the port opens after loading).
 
 ## Requirements *(mandatory)*
 
@@ -117,10 +119,11 @@ sequential, and a request over the size limit gets 413.
   `GET /health`.
 - **FR-003**: Unknown `model` names MUST fall back to the default model.
 - **FR-004**: Audio in any format ffmpeg reads MUST be accepted and converted to 16 kHz mono.
-- **FR-005**: Audio MUST be split by Silero VAD into segments no longer than a configurable
-  maximum (default 20 s) before decoding.
-- **FR-006**: Segments from concurrent requests MUST be decoded in batches (configurable
-  batch size and wait time) on a bounded pool of decoder threads.
+- **FR-005**: Audio longer than a configurable maximum (default 20 s) MUST be cut into pieces
+  no longer than that maximum, at pauses found by Silero VAD (or the quietest frame when a
+  speech run is too long), without discarding audio.
+- **FR-006**: Pieces from concurrent requests MUST be decoded on a bounded pool of decoder
+  threads; batching several pieces per decode call MUST be optional (default off).
 - **FR-007**: The server MUST support sherpa-onnx offline model types: transducer (Zipformer),
   zipformer CTC, NeMo CTC, paraformer, SenseVoice and Whisper, selected in config.
 - **FR-008**: Model files MUST be downloadable at start-up from a configured base URL
@@ -144,10 +147,12 @@ sequential, and a request over the size limit gets 413.
 - **SC-001**: Neo Attendee's OpenAI provider (PR 2) transcribes through the server with only a
   credential change (base URL + model name).
 - **SC-002**: On a 4-vCPU machine, a 300 s file finishes in under 15 s and peak resident
-  memory stays under 1.5 GB.
+  memory stays under 1.5 GB. (Measured: 5.4 s; 0.78 GB peak over all tests.)
 - **SC-003**: Word error rate on the first 200 utterances of vi-asr-tech-test with the default
-  model is within 1 point of the Python sherpa-onnx baseline (28.95%).
+  model is within 1 point of the Python sherpa-onnx baseline (28.95%). (Measured over HTTP with
+  WAV: 28.82%; with MP3: 30.04%, the extra error coming from MP3 encoding.)
 - **SC-004**: Throughput with 16 concurrent clients is at least 2× sequential throughput.
+  (Measured: ~90× vs 25× real time.)
 
 ## Assumptions
 

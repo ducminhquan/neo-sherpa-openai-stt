@@ -1,0 +1,63 @@
+# Example configuration for neo-sherpa-openai-stt.
+# Run with: neo-sherpa-openai-stt --config config.example.toml
+# Every key under [server] can also be set by an environment variable, see --help.
+
+[server]
+host = "0.0.0.0"
+port = 8000
+# api_key = "change-me"          # require "Authorization: Bearer change-me"
+models_dir = "models"            # one sub-directory per model id
+download = true                  # fetch missing files from each model's `source`
+default_model = "gipformer-1.5"  # used when a request names no model or an unknown one
+max_upload_mb = 100
+max_audio_seconds = 3600       # longer audio is cut; decoded audio takes 230 MB per hour
+max_concurrent_requests = 8
+max_queued_requests = 64
+ffmpeg = "ffmpeg"
+
+[vad]
+# Audio longer than max_segment_seconds is cut into pieces at pauses found by Silero VAD
+# (no audio is dropped). Offline models need memory that grows quickly with input
+# length, and short-utterance models get less accurate on long input: keep it 10-30 s.
+model = "silero_vad.onnx"
+url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+threshold = 0.5
+min_silence_duration = 0.5   # pauses shorter than this are not cut points
+min_speech_duration = 0.1
+max_segment_seconds = 20.0
+
+# Vietnamese, best accuracy. Weights: CC BY-NC 4.0 (non-commercial).
+[[models]]
+id = "gipformer-1.5"
+aliases = ["whisper-1"]
+type = "transducer"
+language = "vi"
+license = "CC-BY-NC-4.0"
+source = "https://huggingface.co/g-group-ai-lab/gipformer1.5-68M-rnnt/resolve/main"
+files = { encoder = "encoder.int8.onnx", decoder = "decoder.int8.onnx", joiner = "joiner.int8.onnx", tokens = "tokens.txt" }
+num_threads = 1      # threads inside one decode call
+decoder_threads = 0  # decode calls running at the same time; 0 = one per CPU core
+batch_size = 1       # segments per decode call; 1 is fastest on CPU (batches are padded)
+batch_wait_ms = 10   # how long to wait to fill a batch when batch_size > 1
+
+# Vietnamese, Apache-2.0 weights (commercial use allowed), a few WER points behind Gipformer.
+[[models]]
+id = "vietasr-68m"
+type = "transducer"
+language = "vi"
+license = "Apache-2.0"
+source = "https://huggingface.co/zzasdf/viet_iter3_pseudo_label/resolve/main"
+files = { encoder = "exp/encoder-epoch-12-avg-8.int8.onnx", decoder = "exp/decoder-epoch-12-avg-8.onnx", joiner = "exp/joiner-epoch-12-avg-8.int8.onnx", tokens = "data/Vietnam_bpe_2000_new/tokens.txt" }
+
+# Other sherpa-onnx families work the same way, for example:
+#
+# [[models]]
+# id = "sense-voice"
+# type = "sense_voice"           # transducer | zipformer_ctc | nemo_ctc | paraformer | sense_voice | whisper
+# files = { model = "/opt/models/sense-voice/model.int8.onnx", tokens = "/opt/models/sense-voice/tokens.txt" }
+#
+# [[models]]
+# id = "whisper-small"
+# type = "whisper"
+# language = "en"
+# files = { encoder = "small-encoder.int8.onnx", decoder = "small-decoder.int8.onnx", tokens = "small-tokens.txt" }
