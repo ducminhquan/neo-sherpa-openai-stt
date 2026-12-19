@@ -1,0 +1,154 @@
+# neo-sherpa-openai-stt
+
+An OpenAI-compatible speech-to-text server for [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)
+models, written in Rust. Point any client that speaks `POST /v1/audio/transcriptions` at it
+and transcribe on your own CPUs.
+
+- **Drop-in API**: `/v1/audio/transcriptions` (`json`, `text`, `verbose_json`, `srt`, `vtt`),
+  `/v1/models`, `/health`. Unknown model names such as `whisper-1` fall back to the default
+  model, and parameters the model cannot use (`prompt`, `temperature`, ...) are ignored.
+- **Any audio format** ffmpeg reads (mp3, wav, m4a, ogg/opus, webm, flac, ...).
+- **Long audio stays cheap**: offline models need memory that grows quickly with input length.
+  Audio longer than 20 s is cut at pauses found by Silero VAD, and no audio is dropped.
+  A 10-minute file uses under 0.8 GB.
+- **Models are configuration**: transducer (Zipformer), Zipformer CTC, NeMo CTC, Paraformer,
+  SenseVoice and Whisper models from sherpa-onnx. Files are downloaded on first start.
+- **Safe under load**: a bounded pool of decoder threads, upload size cap (413), queue cap
+  (503 + `Retry-After`) and an optional API key.
+
+The default model is **Gipformer 1.5**, a Vietnamese Zipformer. Please read
+[Model licenses](#model-licenses) before using it in production.
+
+## Quick start
+
+```sh
+docker compose up --build
+# first start downloads ~75 MB of model files into the stt-models volume
+
+curl http://localhost:8000/v1/audio/transcriptions \
+  -F file=@meeting.mp3 -F model=gipformer-1.5
+# {"text":"xin chào các bạn ..."}
+```
+
+Or from source (needs Rust 1.85+ and `ffmpeg` on `PATH`):
+
+```sh
+cargo run --release                                # built-in config: Gipformer 1.5
+cargo run --release -- --config config.example.toml
+```
+
+With the OpenAI SDK:
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="unused")
+text = client.audio.transcriptions.create(model="gipformer-1.5", file=open("a.mp3", "rb")).text
+```
+
+## Configuration
+
+Without `--config` the server uses [`config/default.toml`](config/default.toml) (Gipformer 1.5).
+[`config.example.toml`](config.example.toml) documents every key and adds the Apache-2.0
+VietASR model plus examples for other model families.
+
+| Flag | Environment variable | Meaning |
+|---|---|---|
+| `--config` | `NEO_STT_CONFIG` | TOML configuration file |
+| `--host`, `--port` | `NEO_STT_HOST`, `NEO_STT_PORT` | listen address (default `0.0.0.0:8000`) |
+| `--api-key` | `NEO_STT_API_KEY` | require `Authorization: Bearer <key>` on `/v1/*` |
+| `--models-dir` | `NEO_STT_MODELS_DIR` | where model files live (default `models/`) |
+| `--default-model` | `NEO_STT_DEFAULT_MODEL` | model for requests with no or unknown `model` |
+| `--models` | `NEO_STT_MODELS` | load only these ids (comma-separated) |
+| `--download-only` | | fetch missing files and exit (useful in image builds) |
+
+Logging follows `RUST_LOG` (default `info`).
+
+A model entry:
+
+```toml
+[[models]]
+id = "gipformer-1.5"
+aliases = ["whisper-1"]
+type = "transducer"            # transducer | zipformer_ctc | nemo_ctc | paraformer | sense_voice | whisper
+language = "vi"                # reported in verbose_json; passed to Whisper / SenseVoice
+license = "CC-BY-NC-4.0"
+source = "https://huggingface.co/g-group-ai-lab/gipformer1.5-68M-rnnt/resolve/main"
+files = { encoder = "encoder.int8.onnx", decoder = "decoder.int8.onnx", joiner = "joiner.int8.onnx", tokens = "tokens.txt" }
+decoder_threads = 0            # decode calls at once; 0 = one per CPU core
+num_threads = 1                # threads inside one decode call
+batch_size = 1                 # segments per decode call
+```
+
+File paths are relative to `models_dir/<id>/` unless absolute. A missing file is fetched from
+`<source>/<file>` when `download = true`.
+
+## Using it from Neo Attendee
+
+Neo Attendee's OpenAI provider accepts a custom base URL per project. In *Settings → Credentials →
+OpenAI*, set the base URL to `http://<host>:8000/v1`, any API key (or the one you configured),
+and set `transcription_settings.openai.model` to `gipformer-1.5`.
+
+Neo Attendee sends each speaker's utterance (up to 300 s) as MP3. MP3 costs about 1.2 WER points
+compared with WAV in our test, so lossless upload is worth adding later.
+
+## Performance
+
+Measured on a 4-vCPU Intel Xeon 2.3 GHz cloud VM, default settings, Gipformer 1.5 int8,
+the first 200 utterances of
+[vi-asr-tech-test](https://huggingface.co/datasets/g-group-ai-lab/vi-asr-tech-test) and of
+[vi-asr-pubadmin-test](https://huggingface.co/datasets/g-group-ai-lab/vi-asr-pubadmin-test)
+(22 minutes), sent over HTTP.
+
+| Test | Result |
+|---|---|
+| WER tech / pubadmin, WAV upload | 28.8% / 16.1% (sherpa-onnx Python baseline: 29.0% / 15.9%) |
+| WER tech / pubadmin, MP3 upload | 30.0% / 17.2% |
+| Throughput, 16 concurrent clients | ~90× real time |
+| 5-minute file, one request | 5.4 s |
+| 10-minute file, one request | 11.4 s |
+| Peak resident memory over all tests | 0.78 GB |
+
+Batching several segments into one decode call was slower and used more memory on CPU
+(a batch is padded to its longest segment), so `batch_size = 1` is the default.
+
+## Known limitations
+
+- Pure silence or noise can come back as a stray word (for example "ừ"): transducer models
+  always emit their best guess. Silero VAD is not used to drop "silent" pieces because, on
+  real spontaneous speech, it found no speech at all in about 10% of clips that had some.
+  Clients that send only speech (like Neo Attendee) are not affected.
+- Output is lower-case words without punctuation or digits for the Vietnamese presets.
+- Streaming (WebSocket) recognition is not provided; use sherpa-onnx's own
+  `sherpa-onnx-online-websocket-server` for live captions.
+
+## Model licenses
+
+This server is MIT-licensed. **Model weights are not part of this repository and keep their own
+licenses**, which you must check for your use:
+
+| Preset | Weights | License |
+|---|---|---|
+| `gipformer-1.5` (default) | [g-group-ai-lab/gipformer1.5-68M-rnnt](https://huggingface.co/g-group-ai-lab/gipformer1.5-68M-rnnt) | **CC BY-NC 4.0, non-commercial** |
+| `vietasr-68m` | [zzasdf/viet_iter3_pseudo_label](https://huggingface.co/zzasdf/viet_iter3_pseudo_label) | Apache-2.0 |
+| Silero VAD | [sherpa-onnx release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) | MIT |
+
+For commercial use, either obtain a license from the model's authors or switch the default to an
+Apache-2.0 model (`--default-model vietasr-68m --config config.example.toml`).
+
+## Development
+
+```sh
+pre-commit install            # cargo fmt, clippy and the commitizen commit-msg check
+cargo test                    # unit tests, no models needed (ffmpeg tests skip if absent)
+cargo deny check && cargo machete
+```
+
+- Commits and PR titles follow [Conventional Commits](https://www.conventionalcommits.org/).
+- Features go through [Spec Kit](https://github.com/github/spec-kit): see `specs/` and
+  `.specify/memory/constitution.md`.
+- Behind a TLS-intercepting proxy, `sherpa-onnx-sys` cannot download its static libraries; put
+  the release archive in a folder and set `SHERPA_ONNX_ARCHIVE_DIR` to it.
+
+## License
+
+[MIT](LICENSE)
