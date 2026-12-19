@@ -117,7 +117,8 @@ Batching several segments into one decode call was slower and used more memory o
   always emit their best guess. Silero VAD is not used to drop "silent" pieces because, on
   real spontaneous speech, it found no speech at all in about 10% of clips that had some.
   Clients that send only speech (like Neo Attendee) are not affected.
-- Output is lower-case words without punctuation or digits for the Vietnamese presets.
+- Output is lower-case words without punctuation or digits for the Vietnamese presets
+  (their vocabulary is upper-case; `lowercase = true` converts it).
 - Streaming (WebSocket) recognition is not provided; use sherpa-onnx's own
   `sherpa-onnx-online-websocket-server` for live captions.
 

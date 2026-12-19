@@ -79,6 +79,11 @@ async fn transcribes_real_speech() {
         text.split_whitespace().count() >= 3,
         "transcript too short: {text:?}"
     );
+    assert_eq!(
+        text,
+        text.to_lowercase(),
+        "transcript should be lower-case: {text:?}"
+    );
     assert_eq!(v["language"], "vi");
     assert!(v["duration"].as_f64().unwrap() > 1.0);
 }

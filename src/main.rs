@@ -141,6 +141,7 @@ fn build_state(c: Config) -> Result<(String, api::AppState)> {
             pipeline::LoadedModel {
                 batcher,
                 language: m.language.clone().unwrap_or_default(),
+                lowercase: m.lowercase,
             },
         );
         infos.push(api::ModelInfo {

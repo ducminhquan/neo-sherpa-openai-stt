@@ -136,6 +136,9 @@ pub struct ModelConfig {
     pub language: Option<String>,
     /// License of the weights, shown in logs and `/v1/models`.
     pub license: Option<String>,
+    /// Lower-case the recognised text (for models whose vocabulary is upper-case).
+    #[serde(default)]
+    pub lowercase: bool,
     /// Threads inside one decode call.
     #[serde(default = "default_num_threads")]
     pub num_threads: i32,
@@ -337,6 +340,7 @@ mod tests {
         let c = Config::from_toml(DEFAULT_CONFIG).unwrap();
         assert_eq!(c.default_model_id(), "gipformer-1.5");
         assert_eq!(c.vad.max_segment_seconds, 20.0);
+        assert!(c.models[0].lowercase, "Gipformer tokens are upper-case");
     }
 
     #[test]
@@ -344,6 +348,7 @@ mod tests {
         let text = include_str!("../config.example.toml");
         let c = Config::from_toml(text).unwrap();
         assert!(c.models.len() >= 2);
+        assert!(c.models.iter().all(|m| m.lowercase));
     }
 
     fn one_model(extra: &str) -> String {

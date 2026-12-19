@@ -33,6 +33,7 @@ aliases = ["whisper-1"]
 type = "transducer"
 language = "vi"
 license = "CC-BY-NC-4.0"
+lowercase = true     # the vocabulary is upper-case
 source = "https://huggingface.co/g-group-ai-lab/gipformer1.5-68M-rnnt/resolve/main"
 files = { encoder = "encoder.int8.onnx", decoder = "decoder.int8.onnx", joiner = "joiner.int8.onnx", tokens = "tokens.txt" }
 num_threads = 1      # threads inside one decode call
@@ -46,6 +47,7 @@ id = "vietasr-68m"
 type = "transducer"
 language = "vi"
 license = "Apache-2.0"
+lowercase = true     # the vocabulary is upper-case
 source = "https://huggingface.co/zzasdf/viet_iter3_pseudo_label/resolve/main"
 files = { encoder = "exp/encoder-epoch-12-avg-8.int8.onnx", decoder = "exp/decoder-epoch-12-avg-8.onnx", joiner = "exp/joiner-epoch-12-avg-8.int8.onnx", tokens = "data/Vietnam_bpe_2000_new/tokens.txt" }
 

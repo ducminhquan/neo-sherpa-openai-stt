@@ -32,6 +32,7 @@ pub trait Backend: Send + Sync + 'static {
 pub struct LoadedModel {
     pub batcher: Batcher,
     pub language: String,
+    pub lowercase: bool,
 }
 
 pub struct Pipeline {
@@ -72,7 +73,10 @@ impl Backend for Pipeline {
             }
             let mut out = Vec::with_capacity(pending.len());
             for ((start, end), p) in pending {
-                let text = p.text().await.map_err(|e| internal(&e))?;
+                let mut text = p.text().await.map_err(|e| internal(&e))?;
+                if m.lowercase {
+                    text = text.to_lowercase();
+                }
                 out.push(SegmentText { start, end, text });
             }
             Ok(Transcript {

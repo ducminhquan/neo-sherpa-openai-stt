@@ -16,5 +16,6 @@ aliases = ["whisper-1"]
 type = "transducer"
 language = "vi"
 license = "CC-BY-NC-4.0"
+lowercase = true     # the vocabulary is upper-case
 source = "https://huggingface.co/g-group-ai-lab/gipformer1.5-68M-rnnt/resolve/main"
 files = { encoder = "encoder.int8.onnx", decoder = "decoder.int8.onnx", joiner = "joiner.int8.onnx", tokens = "tokens.txt" }
