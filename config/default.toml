@@ -1,0 +1,21 @@
+# Built-in configuration, used when no --config file is given.
+# Default model: Gipformer 1.5 (Vietnamese Zipformer transducer, int8).
+# Its weights are licensed CC BY-NC 4.0 (non-commercial). See README.md.
+
+[server]
+host = "0.0.0.0"
+port = 8000
+models_dir = "models"
+
+[vad]
+max_segment_seconds = 20.0
+
+[[models]]
+id = "gipformer-1.5"
+aliases = ["whisper-1"]
+type = "transducer"
+language = "vi"
+license = "CC-BY-NC-4.0"
+lowercase = true     # the vocabulary is upper-case
+source = "https://huggingface.co/g-group-ai-lab/gipformer1.5-68M-rnnt/resolve/main"
+files = { encoder = "encoder.int8.onnx", decoder = "decoder.int8.onnx", joiner = "joiner.int8.onnx", tokens = "tokens.txt" }

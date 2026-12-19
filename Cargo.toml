@@ -1,0 +1,31 @@
+[package]
+name = "neo-sherpa-openai-stt"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "OpenAI-compatible speech-to-text server (POST /v1/audio/transcriptions) for sherpa-onnx models, with VAD segmentation and batching"
+license = "MIT"
+repository = "https://github.com/ducminhquan/neo-sherpa-openai-stt"
+readme = "README.md"
+keywords = ["speech-to-text", "asr", "openai", "sherpa-onnx", "whisper"]
+categories = ["multimedia::audio", "web-programming::http-server"]
+
+[dependencies]
+anyhow = "1.0.105"
+axum = { version = "0.8", features = ["multipart"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
+crossbeam-channel = "0.5.17"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sherpa-onnx = "2.0.4"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["full"] }
+toml = "1.2.3"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+[dev-dependencies]
+http-body-util = "0.1.5"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "multipart"] }
+tower = { version = "0.5.3", features = ["util"] }

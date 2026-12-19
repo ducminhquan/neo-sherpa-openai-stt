@@ -1,0 +1,17 @@
+services:
+  stt:
+    build: .
+    image: neo-sherpa-openai-stt:local
+    ports:
+      - "8000:8000"
+    environment:
+      # NEO_STT_API_KEY: change-me
+      # NEO_STT_CONFIG: /app/config.toml
+      RUST_LOG: info
+    volumes:
+      - stt-models:/app/models
+      # - ./config.example.toml:/app/config.toml:ro
+    restart: unless-stopped
+
+volumes:
+  stt-models:
