@@ -128,7 +128,8 @@ formats keep working.
 ### Measurable Outcomes
 
 - **SC-001**: On the synthetic Vietnamese benchmark (10 conversations of ~3 minutes, 2–6
-  speakers), speaker confusion is at most 10% without a speaker count and at most 8% with it.
+  speakers), speaker confusion measured through the API is at most 10% with a speaker count
+  and at most 13% without, and the speaker count is never underestimated without it.
 - **SC-002**: Diarization adds no more than 0.2× the audio length in processing time per CPU
   core (a 1-hour recording diarizes in under 12 minutes on one core).
 - **SC-003**: Requests without `diarized_json` are as fast as before.

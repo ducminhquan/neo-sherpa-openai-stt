@@ -91,6 +91,48 @@ and set `transcription_settings.openai.model` to `gipformer-1.5`.
 Neo Attendee sends each speaker's utterance (up to 300 s) as MP3. MP3 costs about 1.2 WER points
 compared with WAV in our test, so lossless upload is worth adding later.
 
+## Speaker labels (`diarized_json`)
+
+Ask for `response_format=diarized_json` and each segment carries a `speaker` (`A`, `B`, … in
+order of first appearance), in the shape of OpenAI's `gpt-4o-transcribe-diarize`. Use it when
+several people share one microphone (a meeting room, a phone line, a recording). Platforms that
+give one audio stream per participant do not need it.
+
+```sh
+curl -s -F file=@meeting.wav -F response_format=diarized_json -F num_speakers=3 \
+  http://localhost:8000/v1/audio/transcriptions | jq -c '.segments[] | [.speaker, .start, .text]'
+```
+
+- `num_speakers` (1–32) is an extension: pass it when the speaker count is known, it lowers
+  speaker confusion by about 3 points. Without it, the `[diarization] threshold` decides.
+- `known_speaker_names[]`, `known_speaker_references[]` and `chunking_strategy` are accepted and
+  ignored.
+- Every moment of audio is transcribed once and given to one speaker: pauses go to the nearer
+  turn, overlapping speech to whoever started first. Long turns are cut at pauses like any audio.
+- Only `diarized_json` requests run diarization. With `[diarization] enabled = false` they get
+  400.
+- Models: pyannote segmentation 3.0 and 3D-Speaker CAM++ (zh/en "advanced"), run by sherpa-onnx
+  on CPU and downloaded on first start (30 MB).
+
+**Neo Attendee**: set `transcription_settings.openai.model` to `gpt-4o-transcribe-diarize`.
+Neo Attendee then asks for `diarized_json` and stores each word's speaker; the unknown model name
+falls back to the server's default model.
+
+Measured on 10 synthetic Vietnamese conversations (~3 minutes, 2–6 speakers, built from the
+VIVOS test set, overlaps included), through the API, 4 vCPU:
+
+| | Speaker confusion | Speakers found (error per conversation) |
+|---|---|---|
+| `num_speakers` given | 9.9% | exact in 10/10 |
+| threshold 0.6 (default) | 12.9% | exact in 6/10, never too few |
+
+Transcription plus diarization ran at 0.14× real time per request (a 3-minute recording in 25 s).
+The same models scored 7.3% / 9.5% when scored on their raw output; the API is a few points
+higher because it must give every pause and overlap to a single speaker. These are synthetic
+conversations; check the threshold on your own room recordings. Other open models we compared
+(WeSpeaker, NeMo TitaNet, Rev reverb segmentation) were no better; see
+`specs/002-speaker-diarization/research.md`.
+
 ## Performance
 
 Measured on a 4-vCPU Intel Xeon 2.3 GHz cloud VM, default settings, Gipformer 1.5 int8,
@@ -153,6 +195,8 @@ licenses**, which you must check for your use:
 | `vietasr-68m` | [zzasdf/viet_iter3_pseudo_label](https://huggingface.co/zzasdf/viet_iter3_pseudo_label) | Apache-2.0 |
 | `zipformer-vi-30m` | [hynt/Zipformer-30M-RNNT-6000h](https://huggingface.co/hynt/Zipformer-30M-RNNT-6000h) | **CC BY-NC-ND 4.0, non-commercial, no derivatives** |
 | Silero VAD | [sherpa-onnx release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) | MIT |
+| Diarization: pyannote segmentation 3.0 | [csukuangfj/sherpa-onnx-pyannote-segmentation-3-0](https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0) | MIT |
+| Diarization: 3D-Speaker CAM++ zh_en advanced | [sherpa-onnx release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models), [ModelScope](https://modelscope.cn/models/iic/speech_campplus_sv_zh_en_16k-common_advanced) | Apache-2.0 |
 
 For commercial use, either obtain a license from the model's authors or switch the default to an
 Apache-2.0 model (`--default-model vietasr-68m --config config.example.toml`).
