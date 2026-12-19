@@ -10,6 +10,8 @@ pub enum ResponseFormat {
     VerboseJson,
     Srt,
     Vtt,
+    /// OpenAI's `gpt-4o-transcribe-diarize` shape, with a speaker per segment.
+    DiarizedJson,
 }
 
 impl ResponseFormat {
@@ -20,6 +22,7 @@ impl ResponseFormat {
             "verbose_json" => Self::VerboseJson,
             "srt" => Self::Srt,
             "vtt" => Self::Vtt,
+            "diarized_json" => Self::DiarizedJson,
             _ => return None,
         })
     }
@@ -30,6 +33,8 @@ pub struct SegmentText {
     pub start: f64,
     pub end: f64,
     pub text: String,
+    /// Speaker label (`A`, `B`, …) when the audio was diarized.
+    pub speaker: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -79,6 +84,29 @@ pub fn render(t: &Transcript, format: ResponseFormat) -> (&'static str, String) 
                 "duration": round3(t.duration),
                 "text": t.text(),
                 "segments": segments,
+            });
+            ("application/json", body.to_string())
+        }
+        ResponseFormat::DiarizedJson => {
+            let segments: Vec<_> = spoken(t)
+                .enumerate()
+                .map(|(i, s)| {
+                    json!({
+                        "type": "transcript.text.segment",
+                        "id": format!("seg_{i}"),
+                        "start": round3(s.start),
+                        "end": round3(s.end),
+                        "text": s.text.trim(),
+                        "speaker": s.speaker.as_deref().unwrap_or("A"),
+                    })
+                })
+                .collect();
+            let body = json!({
+                "task": "transcribe",
+                "duration": round3(t.duration),
+                "text": t.text(),
+                "segments": segments,
+                "usage": { "type": "duration", "seconds": t.duration.ceil() as u64 },
             });
             ("application/json", body.to_string())
         }
@@ -142,16 +170,19 @@ mod tests {
                     start: 0.25,
                     end: 2.0,
                     text: "xin chào".into(),
+                    speaker: Some("A".into()),
                 },
                 SegmentText {
                     start: 3.0,
                     end: 3.5,
                     text: "  ".into(),
+                    speaker: Some("B".into()),
                 },
                 SegmentText {
                     start: 61.0,
                     end: 75.5004,
                     text: "các bạn".into(),
+                    speaker: Some("B".into()),
                 },
             ],
         }
@@ -188,6 +219,33 @@ mod tests {
         assert_eq!(v["segments"].as_array().unwrap().len(), 2);
         assert_eq!(v["segments"][1]["id"], 1);
         assert_eq!(v["segments"][1]["end"], 75.5);
+    }
+
+    #[test]
+    fn diarized_json_has_openai_fields() {
+        assert_eq!(
+            ResponseFormat::parse("diarized_json"),
+            Some(ResponseFormat::DiarizedJson)
+        );
+        let v: serde_json::Value =
+            serde_json::from_str(&render(&sample(), ResponseFormat::DiarizedJson).1).unwrap();
+        assert_eq!(v["task"], "transcribe");
+        assert_eq!(v["duration"], 75.5);
+        assert_eq!(v["text"], "xin chào các bạn");
+        assert_eq!(v["usage"], json!({ "type": "duration", "seconds": 76 }));
+        let segs = v["segments"].as_array().unwrap();
+        assert_eq!(segs.len(), 2, "empty segments are left out");
+        assert_eq!(
+            segs[1],
+            json!({
+                "type": "transcript.text.segment",
+                "id": "seg_1",
+                "start": 61.0,
+                "end": 75.5,
+                "text": "các bạn",
+                "speaker": "B",
+            })
+        );
     }
 
     #[test]

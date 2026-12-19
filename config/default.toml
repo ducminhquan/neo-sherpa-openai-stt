@@ -10,6 +10,11 @@ models_dir = "models"
 [vad]
 max_segment_seconds = 20.0
 
+# Speaker labels for response_format=diarized_json: pyannote segmentation 3.0 (MIT) +
+# 3D-Speaker CAM++ embedding (Apache-2.0), downloaded on first start. See config.example.toml.
+[diarization]
+enabled = true
+
 [[models]]
 id = "gipformer-1.5"
 aliases = ["whisper-1"]

@@ -20,6 +20,8 @@ pub struct Config {
     pub server: ServerConfig,
     #[serde(default)]
     pub vad: VadConfig,
+    #[serde(default)]
+    pub diarization: DiarizationConfig,
     pub models: Vec<ModelConfig>,
 }
 
@@ -88,6 +90,62 @@ impl Default for VadConfig {
             min_silence_duration: 0.5,
             min_speech_duration: 0.1,
             max_segment_seconds: 20.0,
+        }
+    }
+}
+
+/// Where sherpa-onnx publishes pyannote segmentation 3.0 (MIT) as ONNX.
+pub const DEFAULT_SEGMENTATION_URL: &str = "https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.int8.onnx";
+/// Where sherpa-onnx publishes the 3D-Speaker CAM++ speaker embedding (Apache-2.0).
+pub const DEFAULT_EMBEDDING_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx";
+
+/// Speaker diarization for `response_format=diarized_json`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DiarizationConfig {
+    pub enabled: bool,
+    /// Pyannote segmentation model: file name inside `models_dir`, or an absolute path.
+    pub segmentation: String,
+    pub segmentation_url: Option<String>,
+    /// Speaker embedding model: file name inside `models_dir`, or an absolute path.
+    pub embedding: String,
+    pub embedding_url: Option<String>,
+    /// Clustering threshold when the speaker count is unknown: higher gives fewer speakers.
+    pub threshold: f32,
+    /// Speech shorter than this (seconds) is dropped from a speaker's turns.
+    pub min_duration_on: f32,
+    /// A speaker's pauses shorter than this (seconds) are bridged.
+    pub min_duration_off: f32,
+    /// Diarizations running at the same time; 0 = one per CPU core.
+    pub threads: usize,
+    /// Threads inside one diarization.
+    pub num_threads: i32,
+}
+
+impl Default for DiarizationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            segmentation: "diarization/pyannote-segmentation-3.0.int8.onnx".into(),
+            segmentation_url: Some(DEFAULT_SEGMENTATION_URL.into()),
+            embedding: "diarization/3dspeaker-campplus-zh-en-advanced.onnx".into(),
+            embedding_url: Some(DEFAULT_EMBEDDING_URL.into()),
+            threshold: 0.6,
+            min_duration_on: 0.3,
+            min_duration_off: 0.5,
+            threads: 0,
+            num_threads: 1,
+        }
+    }
+}
+
+impl DiarizationConfig {
+    /// `threads`, with 0 resolved to the number of CPU cores.
+    pub fn thread_count(&self) -> usize {
+        if self.threads > 0 {
+            self.threads
+        } else {
+            std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
         }
     }
 }
@@ -234,6 +292,13 @@ impl Config {
         if !(1.0..=60.0).contains(&self.vad.max_segment_seconds) {
             bail!("vad.max_segment_seconds must be between 1 and 60");
         }
+        let d = &self.diarization;
+        if !(d.threshold > 0.0 && d.threshold <= 2.0) {
+            bail!("diarization.threshold must be in (0, 2]");
+        }
+        if d.num_threads <= 0 || d.min_duration_on < 0.0 || d.min_duration_off < 0.0 {
+            bail!("diarization.num_threads must be positive and durations not negative");
+        }
         Ok(())
     }
 
@@ -246,6 +311,19 @@ impl Config {
 
     pub fn vad_path(&self) -> PathBuf {
         resolve(&self.server.models_dir, &self.vad.model)
+    }
+
+    /// (local path, download URL) of the diarization models; empty when disabled.
+    pub fn diarization_files(&self) -> Vec<(PathBuf, Option<String>)> {
+        let d = &self.diarization;
+        if !d.enabled {
+            return Vec::new();
+        }
+        let dir = &self.server.models_dir;
+        vec![
+            (resolve(dir, &d.segmentation), d.segmentation_url.clone()),
+            (resolve(dir, &d.embedding), d.embedding_url.clone()),
+        ]
     }
 }
 
@@ -341,6 +419,31 @@ mod tests {
         assert_eq!(c.default_model_id(), "gipformer-1.5");
         assert_eq!(c.vad.max_segment_seconds, 20.0);
         assert!(c.models[0].lowercase, "Gipformer tokens are upper-case");
+        assert!(c.diarization.enabled);
+        let files = c.diarization_files();
+        assert_eq!(
+            files[0],
+            (
+                PathBuf::from("models/diarization/pyannote-segmentation-3.0.int8.onnx"),
+                Some(DEFAULT_SEGMENTATION_URL.to_string())
+            )
+        );
+        assert_eq!(files[1].1.as_deref(), Some(DEFAULT_EMBEDDING_URL));
+    }
+
+    #[test]
+    fn diarization_can_be_disabled_and_is_validated() {
+        let off = format!("[diarization]\nenabled = false\n{}", one_model(""));
+        assert!(
+            Config::from_toml(&off)
+                .unwrap()
+                .diarization_files()
+                .is_empty()
+        );
+        let bad = format!("[diarization]\nthreshold = 0.0\n{}", one_model(""));
+        assert!(Config::from_toml(&bad).is_err());
+        let bad = format!("[diarization]\nnum_threads = 0\n{}", one_model(""));
+        assert!(Config::from_toml(&bad).is_err());
     }
 
     #[test]

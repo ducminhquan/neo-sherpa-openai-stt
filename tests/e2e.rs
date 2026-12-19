@@ -5,7 +5,8 @@
 //! ```
 //!
 //! The directory must hold (or be allowed to download) the default Gipformer 1.5 files and
-//! `silero_vad.onnx`. The test speech is the first sample of sherpa-onnx's Vietnamese test set.
+//! `silero_vad.onnx` and the diarization models under `diarization/`. The test speech is
+//! the first sample of sherpa-onnx's Vietnamese test set.
 
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -86,4 +87,23 @@ async fn transcribes_real_speech() {
     );
     assert_eq!(v["language"], "vi");
     assert!(v["duration"].as_f64().unwrap() > 1.0);
+
+    // Speaker labels: the clip is one voice, so with num_speakers=1 every segment is "A"
+    // and the text matches the plain transcript.
+    let resp = client
+        .post(format!("{base}/v1/audio/transcriptions"))
+        .multipart(form("diarized_json").text("num_speakers", "1"))
+        .send()
+        .await
+        .unwrap();
+    assert!(resp.status().is_success(), "{}", resp.text().await.unwrap());
+    let v: serde_json::Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
+    let segments = v["segments"].as_array().unwrap();
+    assert!(!segments.is_empty(), "{v}");
+    assert!(segments.iter().all(|s| s["speaker"] == "A"), "{v}");
+    assert_eq!(segments[0]["type"], "transcript.text.segment");
+    assert_eq!(
+        v["text"], text,
+        "diarized text should match the plain transcript"
+    );
 }
