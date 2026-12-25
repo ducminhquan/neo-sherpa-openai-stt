@@ -35,6 +35,7 @@ segmentation_url = "https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segme
 embedding = "diarization/3dspeaker-campplus-zh-en-advanced.onnx"
 embedding_url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
 threshold = 0.6          # used when the request gives no num_speakers; higher = fewer speakers
+voice_threshold = 0.3    # the same when the request asks for speaker_embeddings
 min_duration_on = 0.3    # seconds
 min_duration_off = 0.5   # seconds
 threads = 0              # diarizations at once; 0 = one per CPU core

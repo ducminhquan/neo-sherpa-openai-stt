@@ -135,6 +135,13 @@ curl -s -F file=@meeting.wav -F response_format=diarized_json -F num_speakers=3 
   speaker confusion by about 3 points. Without it, the `[diarization] threshold` decides.
 - `known_speaker_names[]`, `known_speaker_references[]` and `chunking_strategy` are accepted and
   ignored.
+- `include[]=speaker_embeddings` is an extension: the answer also has
+  `speaker_embeddings: {"A": {"seconds": 4.2, "embedding": [...]}}`, one unit vector per label.
+  Labels only hold within one request; compare the vectors (dot product) to follow a person across
+  requests, for example over the short utterances of a live meeting. `seconds` is the clear speech
+  behind the vector: below about 1.5 it is a weak hint. Voices are split more eagerly here
+  (`voice_threshold`), so expect to join labels. A vector describes a person's voice: treat it as
+  personal data. The server neither stores nor logs it.
 - Every moment of audio is transcribed once and given to one speaker: pauses go to the nearer
   turn, overlapping speech to whoever started first. Long turns are cut at pauses like any audio.
 - Only `diarized_json` requests run diarization. With `[diarization] enabled = false` they get

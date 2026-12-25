@@ -107,6 +107,30 @@ async fn transcribes_real_speech() {
         "diarized text should match the plain transcript"
     );
 
+    // The same person in two requests gives nearly the same voice.
+    let mut voices = Vec::new();
+    for _ in 0..2 {
+        let resp = client
+            .post(format!("{base}/v1/audio/transcriptions"))
+            .multipart(form("diarized_json").text("include[]", "speaker_embeddings"))
+            .send()
+            .await
+            .unwrap();
+        assert!(resp.status().is_success(), "{}", resp.text().await.unwrap());
+        let v: serde_json::Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
+        let a = &v["speaker_embeddings"]["A"];
+        assert!(a["seconds"].as_f64().unwrap() > 0.5, "{v}");
+        let vector = a["embedding"].as_array().unwrap();
+        voices.push(
+            vector
+                .iter()
+                .map(|x| x.as_f64().unwrap())
+                .collect::<Vec<_>>(),
+        );
+    }
+    let cosine: f64 = voices[0].iter().zip(&voices[1]).map(|(a, b)| a * b).sum();
+    assert!((cosine - 1.0).abs() < 0.01, "{cosine}");
+
     // Key words: a list, terms the model cannot spell and prose all give a transcript.
     let resp = client
         .post(format!("{base}/v1/audio/transcriptions"))

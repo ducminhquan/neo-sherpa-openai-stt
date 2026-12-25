@@ -6,9 +6,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::audio::{self, AudioError, Segmenter};
-use crate::diarize::{self, DiarizerPool};
+use crate::diarize::{self, Ask, DiarizerPool};
 use crate::engine::{Batcher, SAMPLE_RATE};
-use crate::format::{SegmentText, Transcript};
+use crate::format::{LabelledVoice, SegmentText, Transcript};
 use crate::hotwords::Vocab;
 
 #[derive(Debug, thiserror::Error)]
@@ -28,6 +28,8 @@ pub struct Options {
     pub diarize: bool,
     /// Known number of speakers, when `diarize` is set.
     pub num_speakers: Option<u32>,
+    /// Describe the voice behind each label, when `diarize` is set.
+    pub voices: bool,
     /// Key words that are likely to be said, as a list.
     pub prompt: Option<String>,
 }
@@ -79,12 +81,16 @@ impl Backend for Pipeline {
             let duration = samples.len() as f64 / SAMPLE_RATE as f64;
 
             // Speaker turns covering the whole audio; one unlabelled turn without diarization.
+            let mut voices = Vec::new();
             let (samples, turns) = match (&self.diarizer, options.diarize) {
                 (Some(pool), true) if !samples.is_empty() => {
-                    let (samples, turns) = pool
-                        .diarize(samples, options.num_speakers)
-                        .await
-                        .map_err(|e| internal(&e))?;
+                    let ask = Ask {
+                        num_speakers: options.num_speakers,
+                        voices: options.voices,
+                    };
+                    let (samples, turns, found) =
+                        pool.diarize(samples, ask).await.map_err(|e| internal(&e))?;
+                    voices = found;
                     let turns: Vec<_> = turns
                         .into_iter()
                         .map(|t| (t.start, t.end, Some(t.speaker)))
@@ -146,6 +152,16 @@ impl Backend for Pipeline {
                 duration,
                 language: m.language.clone(),
                 segments: out,
+                voices: (options.diarize && options.voices).then(|| {
+                    voices
+                        .into_iter()
+                        .map(|v| LabelledVoice {
+                            label: diarize::label(v.speaker),
+                            seconds: v.seconds,
+                            vector: v.vector,
+                        })
+                        .collect()
+                }),
             })
         })
     }
