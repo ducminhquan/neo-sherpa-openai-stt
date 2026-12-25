@@ -230,6 +230,7 @@ async fn transcribe(
     let options = Options {
         diarize,
         num_speakers,
+        voices: diarize && form.speaker_embeddings,
         prompt: form.prompt,
     };
     let model = state.resolve_model(form.model.as_deref()).to_string();
@@ -274,6 +275,7 @@ struct Form {
     model: Option<String>,
     response_format: Option<String>,
     num_speakers: Option<String>,
+    speaker_embeddings: bool,
     prompt: Option<String>,
 }
 
@@ -299,6 +301,7 @@ async fn read_form(mut multipart: Multipart, max_bytes: usize) -> Result<Form, A
     let mut model = None;
     let mut response_format = None;
     let mut num_speakers = None;
+    let mut speaker_embeddings = false;
     let mut prompt = None;
     while let Some(mut field) = multipart.next_field().await.map_err(bad)? {
         match field.name().unwrap_or("") {
@@ -316,6 +319,12 @@ async fn read_form(mut multipart: Multipart, max_bytes: usize) -> Result<Form, A
             "response_format" => response_format = Some(field.text().await.map_err(bad)?),
             // Extension: the known number of speakers for diarized_json.
             "num_speakers" => num_speakers = Some(field.text().await.map_err(bad)?),
+            // OpenAI's list of extra parts of the answer. Extension: the voice of each speaker
+            // label. The parts OpenAI defines ("logprobs") are accepted, unused.
+            "include[]" | "include" => {
+                speaker_embeddings |=
+                    field.text().await.map_err(bad)?.trim() == "speaker_embeddings";
+            }
             // Key words to favour, for models that can.
             "prompt" => prompt = Some(field.text().await.map_err(bad)?),
             // language, temperature, timestamp_granularities[], chunking_strategy,
@@ -335,6 +344,7 @@ async fn read_form(mut multipart: Multipart, max_bytes: usize) -> Result<Form, A
         model,
         response_format: response_format.filter(|f| !f.trim().is_empty()),
         num_speakers,
+        speaker_embeddings,
         prompt: prompt.filter(|p| !p.trim().is_empty()),
     })
 }
@@ -375,7 +385,7 @@ async fn get_model(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::{SegmentText, Transcript};
+    use crate::format::{LabelledVoice, SegmentText, Transcript};
     use crate::pipeline::BoxFuture;
     use crate::pipeline::Options;
     use axum::body::Body;
@@ -416,6 +426,13 @@ mod tests {
                         text: format!("{model} {}", audio.len()),
                         speaker: options.diarize.then(|| "A".to_string()),
                     }],
+                    voices: options.voices.then(|| {
+                        vec![LabelledVoice {
+                            label: "A".into(),
+                            seconds: 1.5,
+                            vector: vec![0.6, -0.8],
+                        }]
+                    }),
                 })
             })
         }
@@ -566,11 +583,33 @@ mod tests {
                 Options {
                     diarize: true,
                     num_speakers: Some(3),
-                    prompt: None
+                    ..Options::default()
                 },
                 Options::default()
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn speaker_embeddings_come_only_with_diarized_json_and_on_request() {
+        let app = app_with(Arc::new(FakeBackend::default()), limits());
+        for (format, include, expected) in [
+            ("diarized_json", "speaker_embeddings", true),
+            ("diarized_json", "logprobs", false),
+            ("json", "speaker_embeddings", false),
+        ] {
+            let req = multipart(&[
+                ("file", b"x"),
+                ("response_format", format.as_bytes()),
+                ("include[]", include.as_bytes()),
+            ]);
+            let (status, _, body) = send(app.clone(), req).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let voice = json!({ "A": { "seconds": 1.5, "embedding": [0.6, -0.8] } });
+            let got = v.get("speaker_embeddings");
+            assert_eq!(got, expected.then_some(&voice), "{format} {include}");
+        }
     }
 
     #[tokio::test]

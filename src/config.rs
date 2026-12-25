@@ -114,6 +114,9 @@ pub struct DiarizationConfig {
     pub embedding_url: Option<String>,
     /// Clustering threshold when the speaker count is unknown: higher gives fewer speakers.
     pub threshold: f32,
+    /// The same for requests that ask for `speaker_embeddings`. Lower, because the caller can
+    /// join two labels of one person but cannot split a label that holds two people.
+    pub voice_threshold: f32,
     /// Speech shorter than this (seconds) is dropped from a speaker's turns.
     pub min_duration_on: f32,
     /// A speaker's pauses shorter than this (seconds) are bridged.
@@ -133,6 +136,7 @@ impl Default for DiarizationConfig {
             embedding: "diarization/3dspeaker-campplus-zh-en-advanced.onnx".into(),
             embedding_url: Some(DEFAULT_EMBEDDING_URL.into()),
             threshold: 0.6,
+            voice_threshold: 0.3,
             min_duration_on: 0.3,
             min_duration_off: 0.5,
             threads: 0,

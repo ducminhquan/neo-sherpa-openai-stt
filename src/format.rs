@@ -42,6 +42,15 @@ pub struct Transcript {
     pub duration: f64,
     pub language: String,
     pub segments: Vec<SegmentText>,
+    /// The voice behind each speaker label, when the request asked for it.
+    pub voices: Option<Vec<LabelledVoice>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LabelledVoice {
+    pub label: String,
+    pub seconds: f64,
+    pub vector: Vec<f32>,
 }
 
 impl Transcript {
@@ -101,13 +110,25 @@ pub fn render(t: &Transcript, format: ResponseFormat) -> (&'static str, String) 
                     })
                 })
                 .collect();
-            let body = json!({
+            let mut body = json!({
                 "task": "transcribe",
                 "duration": round3(t.duration),
                 "text": t.text(),
                 "segments": segments,
                 "usage": { "type": "duration", "seconds": t.duration.ceil() as u64 },
             });
+            if let Some(voices) = &t.voices {
+                body["speaker_embeddings"] = voices
+                    .iter()
+                    .filter(|v| spoken(t).any(|s| s.speaker.as_ref() == Some(&v.label)))
+                    .map(|v| {
+                        let vector: Vec<_> = v.vector.iter().map(|x| round4(*x)).collect();
+                        let voice = json!({ "seconds": round3(v.seconds), "embedding": vector });
+                        (v.label.clone(), voice)
+                    })
+                    .collect::<serde_json::Map<_, _>>()
+                    .into();
+            }
             ("application/json", body.to_string())
         }
         ResponseFormat::Srt => {
@@ -144,6 +165,11 @@ fn spoken(t: &Transcript) -> impl Iterator<Item = &SegmentText> {
 
 fn round3(x: f64) -> f64 {
     (x * 1000.0).round() / 1000.0
+}
+
+/// Four decimals keep the cosine of two unit vectors to about 0.0001.
+fn round4(x: f32) -> f64 {
+    (f64::from(x) * 10_000.0).round() / 10_000.0
 }
 
 fn timestamp(seconds: f64, sep: char) -> String {
@@ -185,6 +211,7 @@ mod tests {
                     speaker: Some("B".into()),
                 },
             ],
+            voices: None,
         }
     }
 
@@ -219,6 +246,26 @@ mod tests {
         assert_eq!(v["segments"].as_array().unwrap().len(), 2);
         assert_eq!(v["segments"][1]["id"], 1);
         assert_eq!(v["segments"][1]["end"], 75.5);
+    }
+
+    #[test]
+    fn voices_without_words_are_left_out() {
+        let voice = |label: &str| LabelledVoice {
+            label: label.into(),
+            seconds: 1.0,
+            vector: vec![1.0],
+        };
+        let mut t = sample();
+        t.voices = Some(vec![voice("A"), voice("B"), voice("C")]);
+        t.segments[2].speaker = Some("A".into()); // B now has only a blank segment
+        let v: serde_json::Value =
+            serde_json::from_str(&render(&t, ResponseFormat::DiarizedJson).1).unwrap();
+        let labels: Vec<_> = v["speaker_embeddings"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect();
+        assert_eq!(labels, ["A"]);
     }
 
     #[test]
@@ -262,6 +309,7 @@ mod tests {
             duration: 0.0,
             language: String::new(),
             segments: vec![],
+            voices: None,
         };
         assert_eq!(render(&t, ResponseFormat::Json).1, r#"{"text":""}"#);
         assert_eq!(render(&t, ResponseFormat::Srt).1, "");
