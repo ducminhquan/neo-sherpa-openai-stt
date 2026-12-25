@@ -54,6 +54,10 @@ num_threads = 1      # threads inside one decode call
 decoder_threads = 0  # decode calls running at the same time; 0 = one per CPU core
 batch_size = 1       # segments per decode call; 1 is fastest on CPU (batches are padded)
 batch_wait_ms = 10   # how long to wait to fill a batch when batch_size > 1
+# Beam search lets a request's `prompt` favour key words (transducer models only).
+decoding_method = "modified_beam_search"   # default: greedy_search
+max_active_paths = 16   # beam width
+hotwords_score = 3.0    # how strongly key words are favoured, per token; 0 ignores `prompt`
 
 # Vietnamese, Apache-2.0 weights (commercial use allowed), a few WER points behind Gipformer.
 [[models]]
