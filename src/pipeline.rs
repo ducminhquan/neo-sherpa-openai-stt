@@ -9,6 +9,7 @@ use crate::audio::{self, AudioError, Segmenter};
 use crate::diarize::{self, DiarizerPool};
 use crate::engine::{Batcher, SAMPLE_RATE};
 use crate::format::{SegmentText, Transcript};
+use crate::hotwords::Vocab;
 
 #[derive(Debug, thiserror::Error)]
 pub enum TranscribeError {
@@ -21,12 +22,14 @@ pub enum TranscribeError {
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Per-request options beyond the model.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Options {
     /// Label each segment with its speaker.
     pub diarize: bool,
     /// Known number of speakers, when `diarize` is set.
     pub num_speakers: Option<u32>,
+    /// Key words that are likely to be said, as a list.
+    pub prompt: Option<String>,
 }
 
 /// What the HTTP layer needs; tests substitute a fake.
@@ -47,6 +50,8 @@ pub struct LoadedModel {
     pub batcher: Batcher,
     pub language: String,
     pub lowercase: bool,
+    /// Set when the model can favour the key words in `Options::prompt`.
+    pub hotwords: Option<Vocab>,
 }
 
 pub struct Pipeline {
@@ -107,6 +112,11 @@ impl Backend for Pipeline {
             .map_err(|e| internal(&e))?
             .map_err(|e| internal(&e))?;
 
+            let hotwords: Arc<str> = match (&m.hotwords, &options.prompt) {
+                (Some(vocab), Some(prompt)) => vocab.encode(prompt).into(),
+                _ => "".into(),
+            };
+
             // Queue every piece first so they can share batches, then collect in order.
             let mut pending = Vec::with_capacity(pieces.len());
             for (seg, speaker) in pieces {
@@ -114,7 +124,9 @@ impl Backend for Pipeline {
                 pending.push((
                     times,
                     speaker,
-                    m.batcher.submit(seg.samples).map_err(|e| internal(&e))?,
+                    m.batcher
+                        .submit(seg.samples, hotwords.clone())
+                        .map_err(|e| internal(&e))?,
                 ));
             }
             let mut out = Vec::with_capacity(pending.len());

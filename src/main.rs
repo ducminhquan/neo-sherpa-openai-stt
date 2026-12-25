@@ -7,6 +7,7 @@ mod diarize;
 mod download;
 mod engine;
 mod format;
+mod hotwords;
 mod pipeline;
 
 use std::collections::HashMap;
@@ -146,6 +147,7 @@ fn build_state(c: Config) -> Result<(String, api::AppState)> {
                 batcher,
                 language: m.language.clone().unwrap_or_default(),
                 lowercase: m.lowercase,
+                hotwords: m.hotword_vocab(&c.server.models_dir)?,
             },
         );
         infos.push(api::ModelInfo {

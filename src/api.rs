@@ -230,6 +230,7 @@ async fn transcribe(
     let options = Options {
         diarize,
         num_speakers,
+        prompt: form.prompt,
     };
     let model = state.resolve_model(form.model.as_deref()).to_string();
     let _slot =
@@ -273,6 +274,7 @@ struct Form {
     model: Option<String>,
     response_format: Option<String>,
     num_speakers: Option<String>,
+    prompt: Option<String>,
 }
 
 async fn read_form(mut multipart: Multipart, max_bytes: usize) -> Result<Form, ApiError> {
@@ -297,6 +299,7 @@ async fn read_form(mut multipart: Multipart, max_bytes: usize) -> Result<Form, A
     let mut model = None;
     let mut response_format = None;
     let mut num_speakers = None;
+    let mut prompt = None;
     while let Some(mut field) = multipart.next_field().await.map_err(bad)? {
         match field.name().unwrap_or("") {
             "file" => {
@@ -313,7 +316,9 @@ async fn read_form(mut multipart: Multipart, max_bytes: usize) -> Result<Form, A
             "response_format" => response_format = Some(field.text().await.map_err(bad)?),
             // Extension: the known number of speakers for diarized_json.
             "num_speakers" => num_speakers = Some(field.text().await.map_err(bad)?),
-            // language, prompt, temperature, timestamp_granularities[], chunking_strategy,
+            // Key words to favour, for models that can.
+            "prompt" => prompt = Some(field.text().await.map_err(bad)?),
+            // language, temperature, timestamp_granularities[], chunking_strategy,
             // known_speaker_names[], known_speaker_references[], ...: accepted, unused.
             _ => while field.chunk().await.map_err(bad)?.is_some() {},
         }
@@ -330,6 +335,7 @@ async fn read_form(mut multipart: Multipart, max_bytes: usize) -> Result<Form, A
         model,
         response_format: response_format.filter(|f| !f.trim().is_empty()),
         num_speakers,
+        prompt: prompt.filter(|p| !p.trim().is_empty()),
     })
 }
 
@@ -397,7 +403,7 @@ mod tests {
             Box::pin(async move {
                 tokio::time::sleep(self.delay).await;
                 self.calls.lock().unwrap().push(model.to_string());
-                self.options.lock().unwrap().push(options);
+                self.options.lock().unwrap().push(options.clone());
                 if audio == b"BAD" {
                     return Err(AudioError::Undecodable("Invalid data".into()).into());
                 }
@@ -559,11 +565,25 @@ mod tests {
             vec![
                 Options {
                     diarize: true,
-                    num_speakers: Some(3)
+                    num_speakers: Some(3),
+                    prompt: None
                 },
                 Options::default()
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn prompt_reaches_the_backend_unless_blank() {
+        let backend = Arc::new(FakeBackend::default());
+        let app = app_with(backend.clone(), limits());
+        for prompt in ["RSA, API", "  "] {
+            let req = multipart(&[("file", b"x"), ("prompt", prompt.as_bytes())]);
+            assert_eq!(send(app.clone(), req).await.0, StatusCode::OK);
+        }
+        let options = backend.options.lock().unwrap();
+        assert_eq!(options[0].prompt.as_deref(), Some("RSA, API"));
+        assert_eq!(options[1].prompt, None);
     }
 
     #[tokio::test]

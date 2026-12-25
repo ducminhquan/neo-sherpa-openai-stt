@@ -12,7 +12,13 @@ pub const SAMPLE_RATE: i32 = 16_000;
 
 /// Something that turns 16 kHz mono segments into text, one result per segment.
 pub trait Decoder: Send + Sync + 'static {
-    fn decode_batch(&self, segments: &[&[f32]]) -> Vec<String>;
+    fn decode_batch(&self, segments: &[Segment]) -> Vec<String>;
+}
+
+pub struct Segment {
+    pub samples: Vec<f32>,
+    /// Phrases to favour, from `Vocab::encode`; empty for none.
+    pub hotwords: Arc<str>,
 }
 
 /// A sherpa-onnx offline recognizer.
@@ -29,12 +35,16 @@ impl SherpaDecoder {
 }
 
 impl Decoder for SherpaDecoder {
-    fn decode_batch(&self, segments: &[&[f32]]) -> Vec<String> {
+    fn decode_batch(&self, segments: &[Segment]) -> Vec<String> {
         let streams: Vec<_> = segments
             .iter()
             .map(|s| {
-                let stream = self.recognizer.create_stream();
-                stream.accept_waveform(SAMPLE_RATE, s);
+                let stream = if s.hotwords.is_empty() {
+                    self.recognizer.create_stream()
+                } else {
+                    self.recognizer.create_stream_with_hotwords(&s.hotwords)
+                };
+                stream.accept_waveform(SAMPLE_RATE, &s.samples);
                 stream
             })
             .collect();
@@ -52,7 +62,7 @@ impl Decoder for SherpaDecoder {
 }
 
 struct Job {
-    samples: Vec<f32>,
+    segment: Segment,
     reply: oneshot::Sender<String>,
 }
 
@@ -84,10 +94,13 @@ impl Batcher {
 
     /// Queue one segment and return a handle to its text. Queue every segment of a
     /// request before awaiting any of them, so they can share batches.
-    pub fn submit(&self, samples: Vec<f32>) -> Result<Pending> {
+    pub fn submit(&self, samples: Vec<f32>, hotwords: Arc<str>) -> Result<Pending> {
         let (reply, rx) = oneshot::channel();
         self.tx
-            .send(Job { samples, reply })
+            .send(Job {
+                segment: Segment { samples, hotwords },
+                reply,
+            })
             .map_err(|_| anyhow!("decoder stopped"))?;
         Ok(Pending(rx))
     }
@@ -95,7 +108,7 @@ impl Batcher {
     /// Transcribe one segment. Resolves when its batch has been decoded.
     #[cfg(test)]
     pub async fn transcribe(&self, samples: Vec<f32>) -> Result<String> {
-        self.submit(samples)?.text().await
+        self.submit(samples, "".into())?.text().await
     }
 }
 
@@ -118,20 +131,22 @@ fn worker(rx: Receiver<Job>, decoder: Arc<dyn Decoder>, batch_size: usize, wait:
                 Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => break,
             }
         }
-        let inputs: Vec<&[f32]> = batch.iter().map(|j| j.samples.as_slice()).collect();
+        let (inputs, replies): (Vec<_>, Vec<_>) =
+            batch.into_iter().map(|j| (j.segment, j.reply)).unzip();
         let started = Instant::now();
         let texts = decoder.decode_batch(&inputs);
-        let audio_s: f64 = inputs.iter().map(|s| s.len() as f64).sum::<f64>() / SAMPLE_RATE as f64;
+        let audio_s: f64 =
+            inputs.iter().map(|s| s.samples.len() as f64).sum::<f64>() / SAMPLE_RATE as f64;
         tracing::debug!(
-            batch = batch.len(),
+            batch = inputs.len(),
             audio_s,
             elapsed_ms = started.elapsed().as_millis() as u64,
             "decoded batch"
         );
         let mut texts = texts.into_iter();
-        for job in batch {
+        for reply in replies {
             // A receiver may be gone if the client disconnected; nothing to do then.
-            let _ = job.reply.send(texts.next().unwrap_or_default());
+            let _ = reply.send(texts.next().unwrap_or_default());
         }
     }
 }
@@ -149,12 +164,12 @@ pub mod tests {
     }
 
     impl Decoder for FakeDecoder {
-        fn decode_batch(&self, segments: &[&[f32]]) -> Vec<String> {
+        fn decode_batch(&self, segments: &[Segment]) -> Vec<String> {
             std::thread::sleep(self.delay);
             self.batches.lock().unwrap().push(segments.len());
             segments
                 .iter()
-                .map(|s| format!("len={}", s.len()))
+                .map(|s| format!("len={}", s.samples.len()))
                 .collect()
         }
     }

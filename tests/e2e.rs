@@ -106,4 +106,18 @@ async fn transcribes_real_speech() {
         v["text"], text,
         "diarized text should match the plain transcript"
     );
+
+    // Key words: a list, terms the model cannot spell and prose all give a transcript.
+    let resp = client
+        .post(format!("{base}/v1/audio/transcriptions"))
+        .multipart(form("json").text(
+            "prompt",
+            "Kubernetes, B2B; :#@/\n Đây là một câu văn, không phải từ khoá",
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert!(resp.status().is_success(), "{}", resp.text().await.unwrap());
+    let v: serde_json::Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
+    assert!(v["text"].as_str().unwrap().split_whitespace().count() >= 3);
 }

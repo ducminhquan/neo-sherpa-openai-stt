@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
+use crate::hotwords::Vocab;
+
 /// Built-in configuration used when no file is given: Gipformer 1.5 int8 (Vietnamese).
 pub const DEFAULT_CONFIG: &str = include_str!("../config/default.toml");
 
@@ -209,8 +211,16 @@ pub struct ModelConfig {
     pub batch_size: usize,
     #[serde(default = "default_batch_wait_ms")]
     pub batch_wait_ms: u64,
+    /// `greedy_search` or `modified_beam_search` (transducer only). Key words in a request's
+    /// `prompt` need the latter.
     #[serde(default = "default_decoding_method")]
     pub decoding_method: String,
+    /// Beam width for `modified_beam_search`.
+    #[serde(default = "default_max_active_paths")]
+    pub max_active_paths: i32,
+    /// How strongly key words are favoured, per token. 0 ignores `prompt`.
+    #[serde(default = "default_hotwords_score")]
+    pub hotwords_score: f32,
     #[serde(default = "default_provider")]
     pub provider: String,
 }
@@ -229,6 +239,12 @@ fn default_batch_wait_ms() -> u64 {
 }
 fn default_decoding_method() -> String {
     "greedy_search".into()
+}
+fn default_max_active_paths() -> i32 {
+    16
+}
+fn default_hotwords_score() -> f32 {
+    3.0
 }
 fn default_provider() -> String {
     "cpu".into()
@@ -274,11 +290,14 @@ impl Config {
                     bail!("model {}: files.{role} is required for this type", m.id);
                 }
             }
-            if m.batch_size == 0 || m.num_threads <= 0 {
+            if m.batch_size == 0 || m.num_threads <= 0 || m.max_active_paths <= 0 {
                 bail!(
-                    "model {}: batch_size and num_threads must be positive",
+                    "model {}: batch_size, num_threads and max_active_paths must be positive",
                     m.id
                 );
+            }
+            if !(0.0..=10.0).contains(&m.hotwords_score) {
+                bail!("model {}: hotwords_score must be between 0 and 10", m.id);
             }
         }
         if let Some(d) = &self.server.default_model {
@@ -362,6 +381,17 @@ impl ModelConfig {
             .collect()
     }
 
+    /// Encodes key words for this model, or `None` when it cannot be biased.
+    pub fn hotword_vocab(&self, models_dir: &Path) -> Result<Option<Vocab>> {
+        let usable = self.model_type == ModelType::Transducer
+            && self.decoding_method == "modified_beam_search"
+            && self.hotwords_score > 0.0;
+        match self.path(models_dir, "tokens") {
+            Some(tokens) if usable => Vocab::load(&tokens, self.lowercase).map(Some),
+            _ => Ok(None),
+        }
+    }
+
     /// Build the sherpa-onnx recognizer configuration.
     pub fn recognizer_config(&self, models_dir: &Path) -> sherpa_onnx::OfflineRecognizerConfig {
         let p = |role: &str| {
@@ -396,6 +426,8 @@ impl ModelConfig {
             }
         }
         c.decoding_method = Some(self.decoding_method.clone());
+        c.max_active_paths = self.max_active_paths;
+        c.hotwords_score = self.hotwords_score;
         c
     }
 }
@@ -420,6 +452,7 @@ mod tests {
         assert_eq!(c.vad.max_segment_seconds, 20.0);
         assert!(c.models[0].lowercase, "Gipformer tokens are upper-case");
         assert!(c.diarization.enabled);
+        assert_eq!(c.models[0].decoding_method, "modified_beam_search");
         let files = c.diarization_files();
         assert_eq!(
             files[0],
@@ -465,6 +498,25 @@ mod tests {
             {extra}
             "#
         )
+    }
+
+    #[test]
+    fn only_a_beam_searched_transducer_takes_key_words() {
+        let dir = std::env::temp_dir().join(format!("neo-stt-hotwords-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("m")).unwrap();
+        std::fs::write(dir.join("m/t.txt"), "▁a 0\n").unwrap();
+        let has_vocab = |extra: &str| {
+            let c = Config::from_toml(&one_model(extra)).unwrap();
+            c.models[0].hotword_vocab(&dir).unwrap().is_some()
+        };
+        let beam = "decoding_method = \"modified_beam_search\"\n";
+        assert!(has_vocab(beam));
+        assert!(!has_vocab(""));
+        assert!(!has_vocab(&format!("{beam}hotwords_score = 0.0")));
+        std::fs::remove_dir_all(&dir).unwrap();
+        for bad in ["hotwords_score = -1.0", "max_active_paths = 0"] {
+            assert!(Config::from_toml(&one_model(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]

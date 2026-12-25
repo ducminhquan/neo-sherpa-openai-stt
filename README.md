@@ -6,7 +6,9 @@ and transcribe on your own CPUs.
 
 - **Drop-in API**: `/v1/audio/transcriptions` (`json`, `text`, `verbose_json`, `srt`, `vtt`),
   `/v1/models`, `/health`. Unknown model names such as `whisper-1` fall back to the default
-  model, and parameters the model cannot use (`prompt`, `temperature`, ...) are ignored.
+  model, and parameters the model cannot use (`temperature`, ...) are ignored.
+- **Key words**: list names and terms in `prompt` and the model favours them
+  ([details](#key-words-prompt)).
 - **Any audio format** ffmpeg reads (mp3, wav, m4a, ogg/opus, webm, flac, ...).
 - **Long audio stays cheap**: offline models need memory that grows quickly with input length.
   Audio longer than 20 s is cut at pauses found by Silero VAD, and no audio is dropped.
@@ -77,6 +79,9 @@ files = { encoder = "encoder.int8.onnx", decoder = "decoder.int8.onnx", joiner =
 decoder_threads = 0            # decode calls at once; 0 = one per CPU core
 num_threads = 1                # threads inside one decode call
 batch_size = 1                 # segments per decode call
+decoding_method = "modified_beam_search"   # or greedy_search; key words need beam search
+max_active_paths = 16          # beam width
+hotwords_score = 3.0           # how strongly key words are favoured; 0 ignores `prompt`
 ```
 
 File paths are relative to `models_dir/<id>/` unless absolute. A missing file is fetched from
@@ -90,6 +95,29 @@ and set `transcription_settings.openai.model` to `gipformer-1.5`.
 
 Neo Attendee sends each speaker's utterance (up to 300 s) as MP3. MP3 costs about 1.2 WER points
 compared with WAV in our test, so lossless upload is worth adding later.
+
+## Key words (`prompt`)
+
+Put the names and terms that are likely to be said in `prompt`, separated by commas, semicolons,
+slashes or line breaks:
+
+```sh
+curl -F file=@meeting.mp3 -F prompt="Kubernetes, API gateway, Nguyễn Huệ" \
+  http://localhost:8000/v1/audio/transcriptions
+```
+
+- Up to 100 entries of at most 5 words and 50 characters. Sentences are ignored.
+- A word the model has no letters for is skipped: the Vietnamese presets have no digits, so
+  "Phase 2" is used as "Phase".
+- Works for transducer models with `decoding_method = "modified_beam_search"`, as set for the
+  default model. It assumes a sentencepiece *unigram* vocabulary, which icefall recipes use.
+- Raise `hotwords_score` if terms are still missed, lower it if they show up when nobody said them.
+
+On 127 clips of Vietnamese tech talk sent as MP3 with 40 terms each, the share of English terms
+transcribed correctly went from 34% to 70% and WER from 29.5% to 22.7%. 60 terms that nobody said
+cost less than one point of WER. See `specs/003-prompt-hotwords/research.md`.
+
+**Neo Attendee** sends `transcription_settings.openai.prompt` with every utterance.
 
 ## Speaker labels (`diarized_json`)
 
@@ -135,7 +163,8 @@ conversations; check the threshold on your own room recordings. Other open model
 
 ## Performance
 
-Measured on a 4-vCPU Intel Xeon 2.3 GHz cloud VM, default settings, Gipformer 1.5 int8,
+Measured with version 0.2.0 (greedy search; beam search, now the default, is about 25% slower) on a
+4-vCPU Intel Xeon 2.3 GHz cloud VM, default settings, Gipformer 1.5 int8,
 the first 200 utterances of
 [vi-asr-tech-test](https://huggingface.co/datasets/g-group-ai-lab/vi-asr-tech-test) and of
 [vi-asr-pubadmin-test](https://huggingface.co/datasets/g-group-ai-lab/vi-asr-pubadmin-test)
