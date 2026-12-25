@@ -6,7 +6,8 @@
 | file | yes | any ffmpeg-readable audio; > `max_upload_mb` → 413 |
 | model | no | known id → that model; else default model |
 | response_format | no | `json` (default), `text`, `verbose_json`, `srt`, `vtt`; other → 400 |
-| language, prompt, temperature, timestamp_granularities[], chunking_strategy, stream | no | ignored |
+| prompt | no | list of key words to favour, for models that can (spec 003); else ignored |
+| language, temperature, timestamp_granularities[], chunking_strategy, stream | no | ignored |
 
 Responses
 - json: `{"text": "..."}`
