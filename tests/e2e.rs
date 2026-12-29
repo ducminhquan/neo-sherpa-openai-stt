@@ -144,4 +144,48 @@ async fn transcribes_real_speech() {
     assert!(resp.status().is_success(), "{}", resp.text().await.unwrap());
     let v: serde_json::Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
     assert!(v["text"].as_str().unwrap().split_whitespace().count() >= 3);
+
+    // Clips too short for the encoder must not end the server.
+    for samples in [1, 16, 160, 1_359, 1_362] {
+        for format in ["json", "diarized_json"] {
+            let part = reqwest::multipart::Part::bytes(short_wav(samples)).file_name("0.wav");
+            let mut form = reqwest::multipart::Form::new()
+                .part("file", part)
+                .text("model", "whisper-1")
+                .text("response_format", format);
+            if format == "diarized_json" {
+                form = form.text("include[]", "speaker_embeddings");
+            }
+            let resp = client
+                .post(format!("{base}/v1/audio/transcriptions"))
+                .multipart(form)
+                .send()
+                .await
+                .unwrap_or_else(|e| panic!("{samples} samples, {format}: {e}"));
+            assert!(resp.status().is_success(), "{samples} samples, {format}");
+        }
+    }
+}
+
+/// A 16 kHz mono 16-bit WAV with a quiet square wave.
+fn short_wav(samples: u32) -> Vec<u8> {
+    let bytes = samples * 2;
+    let mut wav = Vec::new();
+    wav.extend(b"RIFF");
+    wav.extend((36 + bytes).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend(1u16.to_le_bytes()); // PCM
+    wav.extend(1u16.to_le_bytes()); // mono
+    wav.extend(16_000u32.to_le_bytes());
+    wav.extend(32_000u32.to_le_bytes());
+    wav.extend(2u16.to_le_bytes());
+    wav.extend(16u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(bytes.to_le_bytes());
+    for i in 0..samples {
+        let sample: i16 = if i / 40 % 2 == 0 { 1_000 } else { -1_000 };
+        wav.extend(sample.to_le_bytes());
+    }
+    wav
 }

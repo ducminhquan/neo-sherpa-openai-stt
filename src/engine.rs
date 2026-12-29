@@ -10,6 +10,11 @@ use tokio::sync::oneshot;
 
 pub const SAMPLE_RATE: i32 = 16_000;
 
+/// Segments shorter than this, 0.1 s, are not decoded and have no text. They are real: diarization can leave a few
+/// milliseconds of a turn between two other speakers. They hold no word, and a Zipformer encoder fails on less than
+/// 0.085 s with a C++ exception, which ends the whole process. Padding them with silence made the model invent words.
+const MIN_SEGMENT_SAMPLES: usize = SAMPLE_RATE as usize / 10;
+
 /// Something that turns 16 kHz mono segments into text, one result per segment.
 pub trait Decoder: Send + Sync + 'static {
     fn decode_batch(&self, segments: &[Segment]) -> Vec<String>;
@@ -92,10 +97,15 @@ impl Batcher {
         Self { tx }
     }
 
-    /// Queue one segment and return a handle to its text. Queue every segment of a
-    /// request before awaiting any of them, so they can share batches.
+    /// Queue one segment and return a handle to its text, which is empty for one shorter than
+    /// `MIN_SEGMENT_SAMPLES`. Queue every segment of a request before awaiting any of them, so
+    /// they can share batches.
     pub fn submit(&self, samples: Vec<f32>, hotwords: Arc<str>) -> Result<Pending> {
         let (reply, rx) = oneshot::channel();
+        if samples.len() < MIN_SEGMENT_SAMPLES {
+            let _ = reply.send(String::new());
+            return Ok(Pending(rx));
+        }
         self.tx
             .send(Job {
                 segment: Segment { samples, hotwords },
@@ -181,13 +191,26 @@ pub mod tests {
         let tasks: Vec<_> = (1..=20)
             .map(|n| {
                 let b = b.clone();
-                tokio::spawn(async move { (n, b.transcribe(vec![0.0; n]).await.unwrap()) })
+                tokio::spawn(async move {
+                    let n = MIN_SEGMENT_SAMPLES + n;
+                    (n, b.transcribe(vec![0.0; n]).await.unwrap())
+                })
             })
             .collect();
         for t in tasks {
             let (n, text) = t.await.unwrap();
             assert_eq!(text, format!("len={n}"));
         }
+    }
+
+    #[tokio::test]
+    async fn too_short_segments_have_no_text_and_are_not_decoded() {
+        let fake = Arc::new(FakeDecoder::default());
+        let b = Batcher::new("t", fake.clone(), 1, 4, Duration::ZERO);
+        for len in [0, 1, MIN_SEGMENT_SAMPLES - 1] {
+            assert_eq!(b.transcribe(vec![0.0; len]).await.unwrap(), "");
+        }
+        assert!(fake.batches.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -206,7 +229,9 @@ pub mod tests {
         let tasks: Vec<_> = (0..9)
             .map(|_| {
                 let b = b.clone();
-                tokio::spawn(async move { b.transcribe(vec![0.0; 10]).await.unwrap() })
+                tokio::spawn(
+                    async move { b.transcribe(vec![0.0; MIN_SEGMENT_SAMPLES]).await.unwrap() },
+                )
             })
             .collect();
         for t in tasks {
